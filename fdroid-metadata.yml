@@ -1,0 +1,18 @@
+Categories:
+  - Writing
+  - Productivity
+License: AGPL-3.0-or-later
+AuthorName: loudmumble
+Name: Grimoire
+Summary: Local-first markdown knowledge base
+Description: >
+  Grimoire is a privacy-first, Obsidian-compatible markdown knowledge base.
+  Notes are stored as plain .md files on disk — no cloud sync, no proprietary
+  database. Features WYSIWYG editing (Milkdown/ProseMirror), Vim mode, Source
+  mode, wikilinks, backlinks, smart connections via local Ollama embeddings,
+  AI vault consolidation,
+  AI assistant (multi-provider streaming), graph view, KaTeX math, Mermaid
+  diagrams, Excalidraw drawings, syntax-highlighted code blocks, kanban board,
+  daily notes, and Grip WebSocket sync for LAN vault sharing.
+RepoType: git
+Repo: https://github.com/loudmumble/grimoire

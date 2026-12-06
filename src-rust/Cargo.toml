@@ -1,0 +1,36 @@
+[package]
+name = "grimoire"
+version = "1.2.3"
+description = "Grimoire — knowledge base (Rust backend)"
+authors = ["loudmumble"]
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/loudmumble/grimoire"
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "grimoire_lib"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+walkdir = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+base64 = "0.22"
+napi = { version = "2.12", features = ["async", "serde-json"], optional = true }
+napi-derive = { version = "2.12", optional = true }
+
+[features]
+default = []
+napi = ["dep:napi", "dep:napi-derive"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

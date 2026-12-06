@@ -1,0 +1,716 @@
+/* ─── Milkdown container sizing ──────────────────────────────────────────────
+   Milkdown renders: .milkdown > .editor.ProseMirror.grimoire-prose
+   We need the chain to be full-height so the editor fills its parent.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+.milkdown {
+  height: 100%;
+  min-height: 100%;
+}
+
+.milkdown .editor {
+  min-height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+/* ─── Content area ───────────────────────────────────────────────────────────
+   The `grimoire-prose` class is injected via editorViewOptionsCtx.attributes.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+.grimoire-prose {
+  padding: var(--editor-padding, 40px);
+  max-width: var(--readable-max-width, 780px);
+  box-sizing: border-box;
+  margin: 0 auto;
+  min-height: 100%;
+  color: var(--text);
+  font-family: var(--editor-font-family, Inter, system-ui, sans-serif);
+  font-size: var(--editor-font-size, 15px);
+  line-height: var(--editor-line-height, 1.8);
+  outline: none;
+  caret-color: var(--lavender);
+  word-wrap: var(--editor-word-wrap, break-word);
+  white-space: var(--editor-white-space, pre-wrap);
+  overflow-wrap: break-word;
+  overflow-x: clip;
+}
+
+/* ─── Headings ───────────────────────────────────────────────────────────── */
+
+.grimoire-prose h1 {
+  color: var(--mauve);
+  font-size: 1.75em;
+  font-weight: 700;
+  margin: 1.4em 0 0.5em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--overlay);
+  line-height: 1.3;
+}
+
+.grimoire-prose h2 {
+  color: var(--lavender);
+  font-size: 1.4em;
+  font-weight: 600;
+  margin: 1.2em 0 0.4em;
+  line-height: 1.35;
+}
+
+.grimoire-prose h3 {
+  color: var(--blue);
+  font-size: 1.15em;
+  font-weight: 600;
+  margin: 1em 0 0.35em;
+}
+
+.grimoire-prose h4 {
+  color: var(--sapphire);
+  font-size: 1.05em;
+  font-weight: 600;
+  margin: 0.9em 0 0.3em;
+}
+
+.grimoire-prose h5,
+.grimoire-prose h6 {
+  color: var(--teal);
+  font-size: 0.95em;
+  font-weight: 600;
+  margin: 0.8em 0 0.25em;
+}
+
+/* First heading at top of note should not have extra top margin */
+.grimoire-prose > h1:first-child,
+.grimoire-prose > h2:first-child,
+.grimoire-prose > h3:first-child {
+  margin-top: 0;
+}
+
+/* ─── Inline marks ───────────────────────────────────────────────────────── */
+
+.grimoire-prose strong {
+  color: var(--peach);
+  font-weight: 700;
+}
+
+[data-markdown-highlighting="false"] .grimoire-prose strong {
+  color: inherit;
+}
+
+.grimoire-prose em {
+  color: var(--yellow);
+  font-style: italic;
+}
+
+[data-markdown-highlighting="false"] .grimoire-prose em {
+  color: inherit;
+}
+
+.grimoire-prose s,
+.grimoire-prose del {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+[data-markdown-highlighting="false"] .grimoire-prose s,
+[data-markdown-highlighting="false"] .grimoire-prose del {
+  color: inherit;
+}
+
+.grimoire-prose code {
+  background: var(--overlay);
+  color: var(--green);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", monospace;
+  font-size: 0.86em;
+}
+
+[data-markdown-highlighting="false"] .grimoire-prose code {
+  color: inherit;
+}
+
+.grimoire-prose a {
+  color: var(--teal);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.grimoire-prose a:hover {
+  color: var(--sapphire);
+}
+
+/* ─── Code blocks ────────────────────────────────────────────────────────── */
+
+.grimoire-prose pre {
+  background: var(--surface);
+  border: 1px solid var(--overlay);
+  border-radius: 8px;
+  padding: 16px 18px;
+  overflow-x: auto;
+  margin: 1.2em 0;
+  white-space: var(--editor-white-space, pre-wrap);
+  word-wrap: var(--editor-word-wrap, break-word);
+  overflow-wrap: var(--editor-word-wrap, break-word);
+}
+
+.grimoire-prose pre code {
+  background: transparent;
+  padding: 0;
+  color: var(--text);
+  font-size: 0.84em;
+  line-height: 1.65;
+  border-radius: 0;
+  white-space: inherit;
+  word-wrap: inherit;
+  overflow-wrap: inherit;
+}
+
+/* ─── Blockquote ─────────────────────────────────────────────────────────── */
+
+.grimoire-prose blockquote {
+  border-left: 3px solid var(--mauve);
+  margin: 1em 0;
+  padding: 6px 16px;
+  color: var(--subtext);
+  background: rgba(var(--accent-rgb), 0.05);
+  border-radius: 0 6px 6px 0;
+}
+
+.grimoire-prose blockquote p {
+  margin: 0;
+}
+
+/* ─── Lists ──────────────────────────────────────────────────────────────── */
+
+.grimoire-prose ul,
+.grimoire-prose ol {
+  padding-left: 26px;
+  margin: 0.5em 0;
+}
+
+.grimoire-prose li {
+  margin-bottom: 3px;
+  color: var(--text);
+}
+
+.grimoire-prose li p {
+  margin: 0;
+}
+
+/* ─── Task lists (GFM) ───────────────────────────────────────────────────── */
+
+.grimoire-prose li[data-checked] {
+  list-style: none;
+  margin-left: -18px;
+  padding-left: 4px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.grimoire-prose li[data-checked] input[type="checkbox"] {
+  margin-top: 4px;
+  flex-shrink: 0;
+  accent-color: var(--mauve);
+  cursor: pointer;
+}
+
+.grimoire-prose li[data-checked="true"] > span,
+.grimoire-prose li[data-checked="true"] > p {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+/* ─── Horizontal rule ────────────────────────────────────────────────────── */
+
+.grimoire-prose hr {
+  border: none;
+  border-top: 1px solid var(--overlay);
+  margin: 1.8em 0;
+}
+
+/* ─── Tables (GFM) ───────────────────────────────────────────────────────── */
+
+.grimoire-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 1.2em 0;
+  font-size: 0.9em;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--overlay);
+}
+
+.grimoire-prose th {
+  background: var(--surface);
+  color: var(--lavender);
+  font-weight: 600;
+  text-align: left;
+  padding: 9px 14px;
+  border-bottom: 2px solid var(--overlay);
+  border-right: 1px solid var(--overlay);
+}
+
+.grimoire-prose th:last-child {
+  border-right: none;
+}
+
+.grimoire-prose td {
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--overlay);
+  border-right: 1px solid var(--overlay);
+  color: var(--text);
+  vertical-align: top;
+}
+
+.grimoire-prose td:last-child {
+  border-right: none;
+}
+
+.grimoire-prose tr:last-child td {
+  border-bottom: none;
+}
+
+.grimoire-prose tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--surface0) 30%, transparent);
+}
+
+.grimoire-prose tbody tr:hover td {
+  background: color-mix(in srgb, var(--lavender) 5%, transparent);
+}
+
+/* ─── Paragraphs ─────────────────────────────────────────────────────────── */
+
+.grimoire-prose p {
+  margin: 0.45em 0;
+}
+
+/* ─── Wikilinks ──────────────────────────────────────────────────────────── */
+/* Rendered via ProseMirror inline decoration with nodeName: "span" */
+
+.grimoire-wikilink {
+  color: var(--lavender);
+  background: color-mix(in srgb, var(--lavender) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--lavender) 25%, transparent);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 0.91em;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s, border-color 0.12s;
+  text-decoration: none;
+}
+
+.grimoire-wikilink:hover {
+  background: color-mix(in srgb, var(--lavender) 20%, transparent);
+  border-color: var(--lavender);
+}
+
+.grimoire-wikilink[data-unresolved="true"] {
+  opacity: 0.5;
+  text-decoration-style: dashed;
+}
+
+/* ─── ProseMirror selection and cursor ───────────────────────────────────── */
+
+.grimoire-prose .ProseMirror-selectednode {
+  outline: 2px solid var(--lavender);
+  outline-offset: 2px;
+}
+
+.grimoire-prose ::selection {
+  background: rgba(137, 180, 250, 0.22);
+}
+
+/* ─── Placeholder (empty doc) ────────────────────────────────────────────── */
+
+.grimoire-prose .is-editor-empty:first-child::before,
+.grimoire-prose p.is-empty.is-editor-empty::before {
+  content: "Start writing…";
+  color: var(--muted);
+  pointer-events: none;
+  float: left;
+  height: 0;
+}
+
+/* ─── Milkdown GFM table wrapper ─────────────────────────────────────────── */
+
+.grimoire-prose .tableWrapper {
+  overflow-x: auto;
+  margin: 1.2em 0;
+}
+
+.grimoire-prose .tableWrapper table {
+  margin: 0;
+}
+
+/* ─── Image embeds (![[image.ext]]) ──────────────────────────────────────── */
+
+.grimoire-image-embed {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  margin: 0.8em 0;
+  cursor: default;
+  position: relative;
+}
+
+.grimoire-image-embed:hover {
+  outline: 2px solid var(--mauve);
+  outline-offset: 2px;
+}
+
+.grimoire-image-embed::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  width: 14px;
+  height: 14px;
+  border-right: 2px solid var(--mauve);
+  border-bottom: 2px solid var(--mauve);
+  border-radius: 0 0 4px 0;
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+}
+
+.grimoire-image-embed:hover::after {
+  opacity: 0.7;
+}
+
+/* ─── [[Link]] autocomplete dropdown ────────────────────────────────────── */
+
+.grimoire-autocomplete {
+  position: fixed;
+  z-index: 9999;
+  min-width: 220px;
+  max-width: 360px;
+  background: var(--surface);
+  border: 1px solid var(--overlay);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+  overflow: hidden;
+  display: none;
+}
+
+.grimoire-autocomplete-item {
+  padding: 7px 12px;
+  font-size: 13px;
+  color: var(--subtext);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.grimoire-autocomplete-item::before {
+  content: "[[";
+  font-size: 9px;
+  color: var(--mauve);
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.grimoire-autocomplete-item:hover,
+.grimoire-autocomplete-item.selected {
+  background: var(--overlay);
+  color: var(--text);
+}
+
+/* ─── Callouts / admonitions ─────────────────────────────────────────────── */
+
+.grimoire-callout {
+  border-left: 3px solid var(--callout-color, var(--blue));
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--callout-color, var(--blue)) 8%, var(--surface));
+  padding: 0 14px 10px;
+  margin: 1em 0;
+}
+
+.grimoire-callout-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 8px 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.grimoire-callout-header-hidden {
+  display: none !important;
+}
+
+.grimoire-callout p { margin: 0.3em 0 0; }
+
+/* ─── Note embeds (![[Note Title]]) ──────────────────────────────────────── */
+
+.grimoire-note-embed {
+  display: block;
+  background: var(--surface);
+  border: 1px solid var(--overlay);
+  border-left: 3px solid var(--mauve);
+  border-radius: 0 6px 6px 0;
+  margin: 0.8em 0;
+  overflow: hidden;
+}
+
+.grimoire-note-embed-header {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mauve);
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--mauve) 8%, var(--surface));
+  border-bottom: 1px solid var(--overlay);
+}
+
+.grimoire-note-embed-body {
+  font-size: 12px;
+  color: var(--subtext);
+  padding: 8px 10px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  max-height: 120px;
+  overflow: hidden;
+}
+
+.grimoire-note-embed-missing {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 8px 10px;
+  font-style: italic;
+}
+
+/* ─── Highlight marks (==text==) ─────────────────────────────────────────── */
+
+.grimoire-highlight,
+.grimoire-prose mark {
+  background: linear-gradient(120deg, color-mix(in srgb, var(--yellow) 35%, transparent) 0%, color-mix(in srgb, var(--peach) 25%, transparent) 100%);
+  color: var(--yellow);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-style: normal;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  text-shadow: 0 0 12px color-mix(in srgb, var(--yellow) 30%, transparent);
+  border-bottom: 1.5px solid color-mix(in srgb, var(--yellow) 40%, transparent);
+}
+
+/* Hidden == markers — font-size:0 (not display:none) keeps the characters in
+   the DOM so ProseMirror position mapping stays intact. Shown again (via the
+   full-range decoration) when the cursor touches the highlight. */
+.grimoire-highlight-marker {
+  font-size: 0;
+}
+
+/* ─── Live math (Edit mode, math_inline atom nodes) ─────────────────────── */
+
+.grimoire-math-inline {
+  display: inline-block;
+  padding: 0 2px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.grimoire-math-inline:hover {
+  background: var(--overlay);
+}
+
+/* Single-line $$…$$ rendered display-style */
+.grimoire-math-inline.grimoire-math-display {
+  display: block;
+  text-align: center;
+  padding: 8px 0;
+}
+
+/* ─── Live preview below mermaid/latex fences (Edit mode) ───────────────── */
+
+.grimoire-codeblock-preview {
+  margin: 4px 0 12px;
+  padding: 12px;
+  text-align: center;
+  border: 1px solid var(--overlay);
+  border-radius: 8px;
+  background: var(--surface);
+  user-select: none;
+}
+
+.grimoire-codeblock-preview svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* ─── Code block language label ─────────────────────────────────────────── */
+
+.grimoire-prose pre {
+  position: relative;
+}
+
+.grimoire-prose pre[data-language]::before {
+  content: attr(data-language);
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  pointer-events: none;
+  opacity: 0.7;
+}
+
+/* ─── Read-only indicator ───────────────────────────────────────────────── */
+
+.grimoire-read-only-indicator {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--peach);
+  background: color-mix(in srgb, var(--peach) 10%, transparent);
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.grimoire-read-only-indicator:hover {
+  background: color-mix(in srgb, var(--peach) 20%, transparent);
+}
+
+/* ─── Editor/Reader mode banner ─────────────────────────────────────────── */
+
+.grimoire-reader-mode .grimoire-prose {
+  cursor: default;
+}
+
+/* ─── Scrollbar ──────────────────────────────────────────────────────────── */
+
+.milkdown ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.milkdown ::-webkit-scrollbar-thumb {
+  background: var(--overlay);
+  border-radius: 3px;
+}
+
+.milkdown ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ─── Custom Editable Code Block (Grimoire Live Preview) ──────────── */
+
+.grimoire-custom-codeblock {
+  position: relative;
+  margin: 1.2em 0;
+  cursor: text;
+}
+
+.grimoire-custom-codeblock-header,
+.grimoire-custom-codeblock-footer {
+  font-family: var(--editor-font-family, 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace);
+  font-size: 0.84em;
+  color: var(--mauve);
+  padding: 0 4px;
+}
+
+.grimoire-custom-codeblock-footer {
+  margin-top: -6px;
+}
+
+.grimoire-custom-codeblock-header {
+  display: flex;
+  align-items: center;
+  margin-bottom: -6px;
+}
+
+
+
+.grimoire-custom-codeblock-lang {
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--mauve);
+  font-family: inherit;
+  font-size: inherit;
+  margin-left: 2px;
+  cursor: text;
+  /* width is driven by the `size` attribute so it stays as wide as the content */
+}
+
+.grimoire-custom-codeblock-lang::placeholder {
+  color: var(--overlay);
+}
+
+.grimoire-codeblock-copy {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--overlay);
+  padding: 2px 5px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+  margin-left: auto;
+  transition: color 0.15s;
+}
+.grimoire-codeblock-copy:hover {
+  color: var(--subtext);
+}
+
+.grimoire-custom-codeblock pre {
+  margin: 8px 0 !important;
+}
+
+/* Single-layer code block: ONE editable <code> holding the real text, coloured
+   by ProseMirror syntax-highlight decorations (codeBlockPlugin). No overlay, so
+   selection / caret / Home-End / select-all are all native. */
+.grimoire-custom-codeblock pre.codeblock-highlight-wrapper {
+  display: block;
+  background: var(--surface0, #1e1e2e);
+  border: 1px solid var(--overlay, #313244);
+  border-radius: 8px;
+  padding: 16px;
+  margin: 12px 0 !important;
+  overflow-x: auto;
+}
+.grimoire-custom-codeblock pre.codeblock-highlight-wrapper > code.codeblock-editable {
+  /* Override the .hljs base theme (display:block; padding:1em; bg) so the code
+     sits flush inside the wrapper; the wrapper supplies bg/padding. */
+  display: block;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none;
+  background: transparent !important;
+  color: var(--text);
+  caret-color: var(--text);
+  font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", monospace;
+  font-size: 0.88em;
+  line-height: 1.6;
+  /* Respect the editor's word-wrap setting (App sets these vars from wordWrap):
+     wrap on → pre-wrap/break-word; wrap off → pre/normal (horizontal scroll). */
+  white-space: var(--editor-white-space, pre);
+  word-break: normal;
+  overflow-wrap: var(--editor-word-wrap, normal);
+  tab-size: 4;
+}
+
+/* ─── CSS Highlight API — reading-mode FindBar ────────────────────────────── */
+::highlight(grimoire-find) {
+  background-color: rgba(var(--yellow-rgb, 230, 197, 71), 0.45);
+  color: inherit;
+}
+::highlight(grimoire-find-active) {
+  background-color: rgba(var(--peach-rgb, 250, 179, 135), 0.75);
+  color: inherit;
+}

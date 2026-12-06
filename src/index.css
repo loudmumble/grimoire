@@ -1,0 +1,946 @@
+/* Grimoire — local-first markdown knowledge base.
+   No external font CDN — uses system fonts for privacy and offline use.
+   Users who want specific fonts (Inter, JetBrains Mono, etc.) can install them locally. */
+
+/* Catppuccin Mocha — dark theme (default) */
+:root,
+[data-theme="catppuccin-mocha"] {
+  --bg: #1e1e2e;
+  --base: #1e1e2e;
+  --mantle: #181825;
+  --crust: #11111b;
+  --surface: #181825;
+  --surface0: #313244;
+  --surface1: #45475a;
+  --overlay: #313244;
+  --overlay0: #313244;
+  --muted: #585b70;
+  --subtle: #6c7086;
+  --text: #cdd6f4;
+  --subtext: #bac2de;
+  --subtext0: #a6adc8;
+  --lavender: #b4befe;
+  --blue: #89b4fa;
+  --sapphire: #74c7ec;
+  --sky: #89dceb;
+  --teal: #94e2d5;
+  --green: #a6e3a1;
+  --yellow: #f9e2af;
+  --peach: #fab387;
+  --maroon: #eba0ac;
+  --red: #f38ba8;
+  --mauve: #cba6f7;
+  --pink: #f5c2e7;
+  --flamingo: #f2cdcd;
+  --rosewater: #f5e0dc;
+  --editor-padding: 40px;
+  /* Fallback accent RGB triple (mauve); App.tsx resolves the active
+     theme+accent at runtime for rgba(var(--accent-rgb), …) composites. */
+  --accent-rgb: 203, 166, 247;
+}
+
+/* Catppuccin Latte — light theme */
+[data-theme="catppuccin-latte"] {
+  --bg: #eff1f5;
+  --base: #eff1f5;
+  --mantle: #e6e9ef;
+  --crust: #dce0e8;
+  --surface: #e6e9ef;
+  --surface0: #ccd0da;
+  --surface1: #bcc0cc;
+  --overlay: #ccd0da;
+  --overlay0: #ccd0da;
+  --muted: #8c8fa1;
+  --subtle: #9ca0b0;
+  --text: #4c4f69;
+  --subtext: #5c5f77;
+  --subtext0: #6c6f85;
+  --lavender: #7287fd;
+  --blue: #1e66f5;
+  --sapphire: #209fb5;
+  --sky: #04a5e5;
+  --teal: #179299;
+  --green: #40a02b;
+  --yellow: #df8e1d;
+  --peach: #fe640b;
+  --maroon: #e64553;
+  --red: #d20f39;
+  --mauve: #8839ef;
+  --pink: #ea76cb;
+  --flamingo: #dd7878;
+  --rosewater: #dc8a78;
+}
+
+/* Dracula */
+[data-theme="dracula"] {
+  --bg: #282a36;
+  --base: #282a36;
+  --mantle: #282a36;
+  --crust: #21222c;
+  --surface: #282a36;
+  --surface0: #44475a;
+  --surface1: #44475a;
+  --overlay: #44475a;
+  --overlay0: #6272a4;
+  --muted: #6272a4;
+  --subtle: #6272a4;
+  --text: #f8f8f2;
+  --subtext: #bfbfbf;
+  --subtext0: #bfbfbf;
+  --lavender: #bd93f9;
+  --blue: #6272a4;
+  --sapphire: #8be9fd;
+  --sky: #8be9fd;
+  --teal: #8be9fd;
+  --green: #50fa7b;
+  --yellow: #f1fa8c;
+  --peach: #ffb86c;
+  --maroon: #ff5555;
+  --red: #ff5555;
+  --mauve: #bd93f9;
+  --pink: #ff79c6;
+  --flamingo: #ff79c6;
+  --rosewater: #ff79c6;
+}
+
+/* Nord */
+[data-theme="nord"] {
+  --bg: #2e3440;
+  --base: #2e3440;
+  --mantle: #2e3440;
+  --crust: #242933;
+  --surface: #2e3440;
+  --surface0: #3b4252;
+  --surface1: #3b4252;
+  --overlay: #3b4252;
+  --overlay0: #4c566a;
+  --muted: #4c566a;
+  --subtle: #4c566a;
+  --text: #eceff4;
+  --subtext: #d8dee9;
+  --subtext0: #d8dee9;
+  --lavender: #b48ead;
+  --blue: #5e81ac;
+  --sapphire: #88c0d0;
+  --sky: #88c0d0;
+  --teal: #88c0d0;
+  --green: #a3be8c;
+  --yellow: #ebcb8b;
+  --peach: #d08770;
+  --maroon: #bf616a;
+  --red: #bf616a;
+  --mauve: #b48ead;
+  --pink: #b48ead;
+  --flamingo: #d08770;
+  --rosewater: #d08770;
+}
+
+/* Sweet Dark (KDE-inspired) */
+[data-theme="sweet-dark"] {
+  --bg: #161925;
+  --base: #161925;
+  --mantle: #131526;
+  --crust: #0e1019;
+  --surface: #131526;
+  --surface0: #1c2038;
+  --surface1: #1c2038;
+  --overlay: #1c2038;
+  --overlay0: #2a2e4a;
+  --muted: #2a2e4a;
+  --subtle: #908caa;
+  --text: #e0def4;
+  --subtext: #908caa;
+  --subtext0: #908caa;
+  --lavender: #c4a7e7;
+  --blue: #31748f;
+  --sapphire: #9ccfd8;
+  --sky: #9ccfd8;
+  --teal: #9ccfd8;
+  --green: #9ccfd8;
+  --yellow: #f6c177;
+  --peach: #ebbcba;
+  --maroon: #eb6f92;
+  --red: #eb6f92;
+  --mauve: #c4a7e7;
+  --pink: #eb6f92;
+  --flamingo: #ebbcba;
+  --rosewater: #ebbcba;
+}
+
+/* Glass (translucent/frosted) */
+[data-theme="glass"] {
+  --bg: rgba(20, 20, 30, 0.85);
+  --base: rgba(20, 20, 30, 0.85);
+  --mantle: rgba(15, 15, 25, 0.88);
+  --crust: rgba(10, 10, 20, 0.9);
+  --surface: rgba(15, 15, 25, 0.88);
+  --surface0: rgba(40, 40, 60, 0.7);
+  --surface1: rgba(40, 40, 60, 0.7);
+  --overlay: rgba(40, 40, 60, 0.7);
+  --overlay0: rgba(60, 60, 90, 0.6);
+  --muted: rgba(60, 60, 90, 0.6);
+  --subtle: #a0a0b0;
+  --text: #e0e0e8;
+  --subtext: #a0a0b0;
+  --subtext0: #a0a0b0;
+  --lavender: #c49bff;
+  --blue: #6fa3ef;
+  --sapphire: #7ee8d0;
+  --sky: #7ee8d0;
+  --teal: #7ee8d0;
+  --green: #7ce38b;
+  --yellow: #ffe066;
+  --peach: #ffa07a;
+  --maroon: #ff6b8a;
+  --red: #ff6b8a;
+  --mauve: #c49bff;
+  --pink: #ff8ec4;
+  --flamingo: #ff8ec4;
+  --rosewater: #ffa07a;
+}
+
+/* Electron drag region for frameless window title bar */
+.grimoire-drag-region {
+  -webkit-app-region: drag;
+}
+
+/* Glass theme: backdrop blur on key panels */
+[data-theme="glass"] .glass-blur,
+[data-theme="glass"] .grimoire-titlebar,
+[data-theme="glass"] .grimoire-sidebar,
+[data-theme="glass"] .grimoire-right-sidebar {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Wasp (amber/dark industrial) */
+[data-theme="wasp"] {
+  --bg: #1a1a14;
+  --base: #1a1a14;
+  --mantle: #161614;
+  --crust: #121210;
+  --surface: #161614;
+  --surface0: #2a2a1e;
+  --surface1: #2a2a1e;
+  --overlay: #2a2a1e;
+  --overlay0: #3a3a28;
+  --muted: #3a3a28;
+  --subtle: #b0a880;
+  --text: #e8e0c8;
+  --subtext: #b0a880;
+  --subtext0: #b0a880;
+  --lavender: #b078c8;
+  --blue: #5890b0;
+  --sapphire: #68b8a0;
+  --sky: #68b8a0;
+  --teal: #68b8a0;
+  --green: #88b838;
+  --yellow: #f0c030;
+  --peach: #e8a040;
+  --maroon: #e85040;
+  --red: #e85040;
+  --mauve: #b078c8;
+  --pink: #d868a0;
+  --flamingo: #e8a040;
+  --rosewater: #e8a040;
+}
+
+/* Rosé Pine */
+[data-theme="rose-pine"] {
+  --bg: #191724;
+  --base: #191724;
+  --mantle: #141220;
+  --crust: #0e0c15;
+  --surface: #141220;
+  --surface0: #1f1d2e;
+  --surface1: #1f1d2e;
+  --overlay: #1f1d2e;
+  --overlay0: #26233a;
+  --muted: #26233a;
+  --subtle: #908caa;
+  --text: #e0def4;
+  --subtext: #908caa;
+  --subtext0: #908caa;
+  --lavender: #c4a7e7;
+  --blue: #31748f;
+  --sapphire: #9ccfd8;
+  --sky: #9ccfd8;
+  --teal: #9ccfd8;
+  --green: #9ccfd8;
+  --yellow: #f6c177;
+  --peach: #ebbcba;
+  --maroon: #eb6f92;
+  --red: #eb6f92;
+  --mauve: #c4a7e7;
+  --pink: #eb6f92;
+  --flamingo: #ebbcba;
+  --rosewater: #ebbcba;
+}
+
+/* Tokyo Night */
+[data-theme="tokyo-night"] {
+  --bg: #1a1b26;
+  --base: #1a1b26;
+  --mantle: #16161e;
+  --crust: #0f0f14;
+  --surface: #16161e;
+  --surface0: #292e42;
+  --surface1: #3b4261;
+  --overlay: #292e42;
+  --overlay0: #3b4261;
+  --muted: #414868;
+  --subtle: #565f89;
+  --text: #c0caf5;
+  --subtext: #a9b1d6;
+  --subtext0: #9aa5ce;
+  --lavender: #b7bdf8;
+  --blue: #7aa2f7;
+  --sapphire: #2ac3de;
+  --sky: #7dcfff;
+  --teal: #73daca;
+  --green: #9ece6a;
+  --yellow: #e0af68;
+  --peach: #ff9e64;
+  --maroon: #db4b4b;
+  --red: #f7768e;
+  --mauve: #bb9af7;
+  --pink: #ff9bd6;
+  --flamingo: #ffc0b9;
+  --rosewater: #ffd6cc;
+}
+
+/* Gruvbox Dark */
+[data-theme="gruvbox-dark"] {
+  --bg: #282828;
+  --base: #282828;
+  --mantle: #1d2021;
+  --crust: #1b1b1b;
+  --surface: #1d2021;
+  --surface0: #3c3836;
+  --surface1: #504945;
+  --overlay: #3c3836;
+  --overlay0: #504945;
+  --muted: #665c54;
+  --subtle: #928374;
+  --text: #ebdbb2;
+  --subtext: #d5c4a1;
+  --subtext0: #bdae93;
+  --lavender: #d3869b;
+  --blue: #83a598;
+  --sapphire: #83a598;
+  --sky: #8ec07c;
+  --teal: #8ec07c;
+  --green: #b8bb26;
+  --yellow: #fabd2f;
+  --peach: #fe8019;
+  --maroon: #cc241d;
+  --red: #fb4934;
+  --mauve: #d3869b;
+  --pink: #d3869b;
+  --flamingo: #fe8019;
+  --rosewater: #ebdbb2;
+}
+
+/* Gruvbox Light */
+[data-theme="gruvbox-light"] {
+  --bg: #fbf1c7;
+  --base: #fbf1c7;
+  --mantle: #f2e5bc;
+  --crust: #ebdbb2;
+  --surface: #f2e5bc;
+  --surface0: #ebdbb2;
+  --surface1: #d5c4a1;
+  --overlay: #ebdbb2;
+  --overlay0: #d5c4a1;
+  --muted: #a89984;
+  --subtle: #928374;
+  --text: #3c3836;
+  --subtext: #504945;
+  --subtext0: #665c54;
+  --lavender: #8f3f71;
+  --blue: #076678;
+  --sapphire: #076678;
+  --sky: #427b58;
+  --teal: #427b58;
+  --green: #79740e;
+  --yellow: #b57614;
+  --peach: #af3a03;
+  --maroon: #9d0006;
+  --red: #cc241d;
+  --mauve: #8f3f71;
+  --pink: #8f3f71;
+  --flamingo: #af3a03;
+  --rosewater: #d65d0e;
+}
+
+/* Everforest Dark */
+[data-theme="everforest-dark"] {
+  --bg: #2d353b;
+  --base: #2d353b;
+  --mantle: #272e33;
+  --crust: #232a2e;
+  --surface: #272e33;
+  --surface0: #374145;
+  --surface1: #414b50;
+  --overlay: #374145;
+  --overlay0: #475258;
+  --muted: #4f5b58;
+  --subtle: #859289;
+  --text: #d3c6aa;
+  --subtext: #9da9a0;
+  --subtext0: #859289;
+  --lavender: #d699b6;
+  --blue: #7fbbb3;
+  --sapphire: #7fbbb3;
+  --sky: #83c092;
+  --teal: #83c092;
+  --green: #a7c080;
+  --yellow: #dbbc7f;
+  --peach: #e69875;
+  --maroon: #e67e80;
+  --red: #e67e80;
+  --mauve: #d699b6;
+  --pink: #d699b6;
+  --flamingo: #e69875;
+  --rosewater: #d3c6aa;
+}
+
+/* Solarized Light */
+[data-theme="solarized-light"] {
+  --bg: #fdf6e3;
+  --base: #fdf6e3;
+  --mantle: #eee8d5;
+  --crust: #e4ddc8;
+  --surface: #eee8d5;
+  --surface0: #e0dac5;
+  --surface1: #d3cdb8;
+  --overlay: #e0dac5;
+  --overlay0: #d3cdb8;
+  --muted: #93a1a1;
+  --subtle: #839496;
+  --text: #586e75;
+  --subtext: #657b83;
+  --subtext0: #839496;
+  --lavender: #6c71c4;
+  --blue: #268bd2;
+  --sapphire: #2aa198;
+  --sky: #2aa198;
+  --teal: #2aa198;
+  --green: #859900;
+  --yellow: #b58900;
+  --peach: #cb4b16;
+  --maroon: #dc322f;
+  --red: #dc322f;
+  --mauve: #6c71c4;
+  --pink: #d33682;
+  --flamingo: #cb4b16;
+  --rosewater: #cb4b16;
+}
+
+/* Legacy data-theme aliases for backward compat */
+[data-theme="dark"] {
+  /* inherits :root (catppuccin-mocha) */
+}
+[data-theme="light"] {
+  --bg: #eff1f5;
+  --base: #eff1f5;
+  --mantle: #e6e9ef;
+  --crust: #dce0e8;
+  --surface: #e6e9ef;
+  --surface0: #ccd0da;
+  --surface1: #bcc0cc;
+  --overlay: #ccd0da;
+  --overlay0: #ccd0da;
+  --muted: #8c8fa1;
+  --subtle: #9ca0b0;
+  --text: #4c4f69;
+  --subtext: #5c5f77;
+  --subtext0: #6c6f85;
+  --lavender: #7287fd;
+  --blue: #1e66f5;
+  --sapphire: #209fb5;
+  --sky: #04a5e5;
+  --teal: #179299;
+  --green: #40a02b;
+  --yellow: #df8e1d;
+  --peach: #fe640b;
+  --maroon: #e64553;
+  --red: #d20f39;
+  --mauve: #8839ef;
+  --pink: #ea76cb;
+  --flamingo: #dd7878;
+  --rosewater: #dc8a78;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html { height: 100%; overflow: hidden; overflow-x: clip; overscroll-behavior: none; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: var(--interface-font-size, 14px);
+  line-height: 1.6;
+  height: 100%;
+  overflow: hidden;
+  overflow-x: clip;
+  overscroll-behavior: none;
+}
+
+#root { height: 100%; display: flex; flex-direction: column; overflow-x: clip; }
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--overlay); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  border: none;
+  outline: none;
+  background: none;
+  color: inherit;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+input, textarea {
+  font-family: inherit;
+  background: none;
+  border: none;
+  outline: none;
+  color: inherit;
+}
+
+/* Keyboard-navigation focus rings — :focus-visible only fires on keyboard
+   focus, so mouse interactions stay outline-free. */
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--lavender);
+  outline-offset: 2px;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Show note context menu button on hover */
+div:hover > div > .note-menu-btn {
+  opacity: 1 !important;
+}
+
+/* Left ribbon icon hover */
+.left-ribbon-btn:hover {
+  background: var(--surface0) !important;
+  color: var(--text) !important;
+}
+
+/* Titlebar window control hover */
+.titlebar-control {
+  -webkit-app-region: no-drag;
+}
+.titlebar-control:hover {
+  background: var(--surface0) !important;
+  color: var(--text) !important;
+}
+
+.titlebar-close:hover {
+  background: var(--red) !important;
+  color: #fff !important;
+}
+
+/* ── Context Menu ────────────────────────────────────────────────────── */
+
+.ctx-menu {
+  min-width: 180px;
+  background: var(--surface);
+  border: 1px solid var(--overlay);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  padding: 4px;
+  font-size: 12px;
+}
+
+.ctx-menu-item:hover {
+  background: var(--overlay) !important;
+}
+
+.ctx-menu-item[data-destructive="true"] {
+  color: var(--red) !important;
+}
+
+.ctx-menu-item[data-destructive="true"]:hover {
+  background: rgba(243, 139, 168, 0.1) !important;
+}
+
+.ctx-menu-item[data-disabled="true"] {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.ctx-menu-submenu-arrow {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.ctx-menu-separator {
+  height: 1px;
+  background: var(--overlay);
+  margin: 4px 8px;
+}
+
+/* ── Mobile / Capacitor overrides ───────────────────────────────────── */
+
+/* Hide desktop-only elements on mobile */
+[data-platform="mobile"] .grimoire-titlebar,
+[data-platform="mobile"] .grimoire-left-ribbon,
+[data-platform="mobile"] .grimoire-drag-region {
+  display: none !important;
+}
+
+/* Safe area padding for notched phones */
+[data-platform="mobile"] {
+  padding-top: env(safe-area-inset-top, 0px);
+  --editor-padding: 16px;
+}
+
+/* Increase touch targets on mobile */
+[data-platform="mobile"] button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Tab bar adjustments for mobile */
+[data-platform="mobile"] .grimoire-tab-bar {
+  height: 40px !important;
+}
+
+[data-platform="mobile"] .grimoire-tab-bar > button,
+[data-platform="mobile"] .grimoire-tab-bar [role="tab"] {
+  min-height: 40px;
+  font-size: 12px;
+}
+
+[data-platform="mobile"] .grimoire-tab-bar [role="tab"] button {
+  min-height: 24px;
+  min-width: 24px;
+}
+
+/* Command palette mobile: full-screen, larger rows */
+[data-platform="mobile"] .grimoire-command-palette {
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  border-radius: 0 !important;
+  max-height: 100vh !important;
+}
+
+[data-platform="mobile"] .grimoire-command-palette-item {
+  min-height: 48px;
+  padding: 12px 16px;
+}
+
+/* Context menu as bottom action sheet on mobile */
+[data-platform="mobile"] .ctx-menu {
+  position: fixed !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  top: auto !important;
+  max-width: 100% !important;
+  width: 100% !important;
+  /* Cap to the lower half and scroll — a long menu used to fill the whole
+     screen, hiding the selection it acts on. */
+  max-height: 55vh !important;
+  overflow-y: auto !important;
+  border-radius: 16px 16px 0 0 !important;
+  padding-bottom: env(safe-area-inset-bottom, 8px) !important;
+}
+
+[data-platform="mobile"] .ctx-menu-item {
+  min-height: 48px;
+  padding: 12px 16px;
+  font-size: 15px;
+}
+
+/* Editor padding on mobile */
+[data-platform="mobile"] .grimoire-prose {
+  padding-left: 16px !important;
+  padding-right: 16px !important;
+}
+
+/* Status bar adjustments */
+[data-platform="mobile"] .grimoire-status-bar {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Note title bar — slightly taller on mobile */
+[data-platform="mobile"] .grimoire-note-title-bar {
+  min-height: 40px;
+  padding: 6px 12px;
+}
+
+/* Hide resize handles on mobile (sidebars are drawers/sheets) */
+[data-platform="mobile"] .grimoire-resize-handle {
+  display: none !important;
+}
+
+/* Scrollbar — hidden on mobile (use native scrolling) */
+[data-platform="mobile"] ::-webkit-scrollbar {
+  display: none;
+}
+
+/* Vault search: full-width sheet instead of a 380px right panel */
+[data-platform="mobile"] .grimoire-vault-search {
+  left: 0 !important;
+  right: 0 !important;
+  width: 100% !important;
+  top: 0 !important;
+  max-height: calc(100vh - 56px - env(safe-area-inset-bottom, 0px)) !important;
+  border-left: none !important;
+}
+
+/* Editor content must clear the 56px bottom nav bar + FAB */
+[data-platform="mobile"] .grimoire-prose {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+[data-platform="mobile"] .cm-content {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+/* Tables scroll horizontally instead of overflowing a narrow screen */
+[data-platform="mobile"] .grimoire-prose table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Mode switcher (Edit/Reading/Source) needs real touch targets */
+[data-platform="mobile"] .grimoire-note-title-bar button {
+  min-height: 36px;
+  min-width: 36px;
+  font-size: 12px;
+}
+
+/* Prevent text selection UI glitches during swipe */
+[data-platform="mobile"] {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Re-enable text selection in the editor */
+[data-platform="mobile"] .grimoire-prose,
+[data-platform="mobile"] .cm-editor,
+[data-platform="mobile"] textarea,
+[data-platform="mobile"] input {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Settings modal: full-screen with a horizontal tab rail on mobile.
+   The desktop layout (200px fixed rail + min(90vw,780px) modal) left the
+   content area at ~60% width on a phone and cut off the options. */
+[data-platform="mobile"] .settings-modal {
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: 100vw !important;
+  border-radius: 0 !important;
+  padding-top: env(safe-area-inset-top, 0px) !important;
+}
+
+[data-platform="mobile"] .settings-inner {
+  flex-direction: column !important;
+}
+
+[data-platform="mobile"] .settings-sidebar {
+  width: 100% !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  border-right: none !important;
+  border-bottom: 1px solid var(--overlay) !important;
+  padding: 8px !important;
+  gap: 6px;
+  flex-shrink: 0 !important;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+[data-platform="mobile"] .settings-sidebar-title {
+  display: none !important;
+}
+
+[data-platform="mobile"] .settings-sidebar button {
+  /* Keep each tab at its natural width and let the rail scroll horizontally —
+     without flex-shrink:0 the tabs compress on top of each other (unreadable). */
+  flex: 0 0 auto !important;
+  width: auto !important;
+  white-space: nowrap !important;
+  border-radius: 8px !important;
+  border-right: none !important;
+  padding: 8px 14px !important;
+}
+
+[data-platform="mobile"] .settings-sidebar button span {
+  white-space: nowrap !important;
+}
+
+[data-platform="mobile"] .settings-content {
+  width: 100% !important;
+  padding: 16px !important;
+  /* Clear the system navigation bar (3-button/gesture) at the bottom. */
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+}
+
+
+/* ─── Compact Mode ─── */
+[data-compact="true"] {
+  --compact-padding: 4px;
+}
+
+/* Reduce sidebar padding - only target class-based styles, not inline */
+[data-compact="true"] .note-item {
+  padding: 2px 6px !important;
+  height: 24px !important;
+}
+
+[data-compact="true"] .tag-item {
+  padding: 2px 6px !important;
+}
+
+[data-compact="true"] .folder-item {
+  padding: 2px 6px !important;
+}
+
+/* Compact sidebar tabs */
+[data-compact="true"] .tab {
+  padding: 3px 5px !important;
+  font-size: 10px !important;
+}
+
+/* Compact sidebar header */
+[data-compact="true"] .header {
+  padding: 6px 8px 4px !important;
+}
+
+/* Compact sidebar search */
+[data-compact="true"] .search-row {
+  margin: 0 6px 4px !important;
+  padding: 3px 6px !important;
+}
+
+/* Compact tab bar */
+[data-compact="true"] .grimoire-tab-bar .tab {
+  padding: 4px 8px !important;
+  height: 28px !important;
+  font-size: 11px !important;
+}
+
+/* Compact editor header */
+[data-compact="true"] .grimoire-editor-header {
+  padding: 4px 8px !important;
+  height: 32px !important;
+}
+
+/* Compact editor content */
+[data-compact="true"] .grimoire-editor {
+  padding: 8px 12px !important;
+}
+
+/* Compact settings */
+[data-compact="true"] .settings-section {
+  padding: 8px 0 !important;
+}
+
+[data-compact="true"] .settings-item {
+  padding: 6px 0 !important;
+}
+
+/* Compact welcome screen */
+[data-compact="true"] .welcome-screen {
+  padding: 20px !important;
+}
+
+[data-compact="true"] .welcome-vault-card {
+  padding: 8px 10px !important;
+}
+
+/* Compact right sidebar */
+[data-compact="true"] .grimoire-right-sidebar .sidebar-tab {
+  padding: 4px 8px !important;
+}
+
+[data-compact="true"] .grimoire-right-sidebar .outline-item {
+  padding: 2px 4px !important;
+}
+
+/* Compact status bar */
+[data-compact="true"] .grimoire-status-bar {
+  padding: 2px 8px !important;
+  height: 22px !important;
+  font-size: 10px !important;
+}
+
+/* Compact context menus */
+[data-compact="true"] .context-menu-item {
+  padding: 4px 8px !important;
+  font-size: 11px !important;
+}
+
+/* Compact modals/dialogs */
+[data-compact="true"] .modal-content {
+  padding: 12px !important;
+}
+
+[data-compact="true"] .modal-header {
+  padding: 8px 12px !important;
+}
+
+/* Compact command palette */
+[data-compact="true"] .command-palette-item {
+  padding: 4px 8px !important;
+}
+
+/* Compact graph view */
+[data-compact="true"] .graph-view-header {
+  padding: 6px 10px !important;
+}
+
+/* Compact kanban */
+[data-compact="true"] .kanban-card {
+  padding: 6px 8px !important;
+  margin: 2px !important;
+}
+
+[data-compact="true"] .kanban-column {
+  padding: 4px !important;
+}
+
+/* Compact tree view */
+[data-compact="true"] .tree-item {
+  padding: 1px 4px !important;
+}
+
+/* Compact buttons (scoped to labeled action buttons, not icon-only controls) */
+[data-compact="true"] .btn-compact {
+  padding: 3px 6px !important;
+  font-size: 11px !important;
+}
+
+/* Compact icons */
+[data-compact="true"] .icon-btn {
+  padding: 2px !important;
+  width: 24px !important;
+  height: 24px !important;
+}

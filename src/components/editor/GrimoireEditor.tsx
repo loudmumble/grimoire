@@ -1,0 +1,1565 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import FindBar, { buildTextMap } from "./FindBar";
+import AIFloatingToolbar from "./AIFloatingToolbar";
+import { Milkdown, MilkdownProvider, useEditor, useInstance } from "@milkdown/react";
+import { Editor, defaultValueCtx, editorViewCtx, editorViewOptionsCtx, parserCtx, rootCtx, serializerCtx, remarkStringifyOptionsCtx } from "@milkdown/core";
+import { $prose } from "@milkdown/utils";
+import { commonmark, emphasisStarInputRule, strongInputRule } from "@milkdown/preset-commonmark";
+import { emphasisStarFixInputRule, strongStarFixInputRule, strongUnderscoreFixInputRule } from "./emphasisFix";
+import { gfm, strikethroughInputRule } from "@milkdown/preset-gfm";
+import { strikethroughFixInputRule } from "./strikethroughFix";
+import { history } from "@milkdown/plugin-history";
+import { listener, listenerCtx } from "@milkdown/plugin-listener";
+import { clipboard } from "@milkdown/plugin-clipboard";
+import { trailing } from "@milkdown/plugin-trailing";
+import type { EditorView } from "@milkdown/prose/view";
+import { AllSelection, EditorState, Plugin, PluginKey, TextSelection } from "@milkdown/prose/state";
+import { liftListItem, wrapInList } from "prosemirror-schema-list";
+import { wrapIn, lift } from "prosemirror-commands";
+import React from "react";
+import { useStore, type Note, type AIRoleConfig } from "@/store";
+import { useShallow } from "zustand/react/shallow";
+import { parseWikilinkTarget, resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
+import MarkdownPreview from "./MarkdownPreview";
+const VimEditor = React.lazy(() => import("./VimEditor"));
+const SourceEditor = React.lazy(() => import("./SourceEditor"));
+import { wikilinkPlugin } from "./wikilinkPlugin";
+import { makeImageEmbedPlugin } from "./imageEmbedPlugin";
+import { makeWikilinkAutocompletePlugin } from "./wikilinkAutocomplete";
+import { makeCalloutsPlugin } from "./calloutsPlugin";
+import { makeNoteEmbedPlugin } from "./noteEmbedPlugin";
+import { highlightPlugin } from "./highlightPlugin";
+import { taskCheckboxPlugin } from "./taskCheckboxPlugin";
+import { latexPlugins } from "./latexPlugin";
+import { formatWrapPlugin } from "./formatWrapPlugin";
+import { editableCodeBlockPlugin } from "./codeBlockPlugin";
+import { listBackspacePlugin } from "./listBackspacePlugin";
+import { remarkPreserveBlankLinesPlugin, grimoireFlowJoin } from "./blankLinePlugin";
+import { makeClipboardImagePlugin } from "./clipboardImagePlugin";
+import { navigationKeymapPlugin } from "./navigationKeymap";
+import { codeBlockGapCursorKeymap, gapCursorBase } from "./codeBlockGapCursor";
+import ContextMenu, { MenuItemDef } from "@/components/ContextMenu";
+import { buildSpellSuggestionItems, type SpellContext } from "@/lib/spellcheck";
+import { streamChat } from "@/lib/aiClient";
+import {
+  Bold, Italic, Strikethrough, Highlighter, Code, Sigma, MessageSquareOff,
+  RemoveFormatting, List, ListOrdered, ListChecks, Heading1, Heading2,
+  Heading3, Heading4, Heading5, Heading6, Pilcrow, Quote, Minus, Code2,
+  Table, ImageIcon, MessageSquare, Link, ExternalLink, Scissors, Copy,
+  ClipboardPaste, ClipboardType, MousePointerClick, X, Wand2, Sparkles,
+  Expand, PenLine,
+} from "lucide-react";
+import "./milkdownTheme.css";
+
+import { getActiveEditorView, setActiveEditorView, setActiveMarkdownGetter, registerMarkdownGetter, unregisterMarkdownGetter } from "./editorViewRef";
+import { cleanContent } from "@/lib/cleanContent";
+import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
+
+// preset-commonmark's emphasis-star/strong input rules lack CommonMark flanking
+// checks ("5 * 3 * 2" italicized " 3 ") — swap for strict versions.
+const commonmarkFixed = commonmark.filter(
+  (p) => p !== emphasisStarInputRule && p !== strongInputRule
+);
+// preset-gfm's strikethrough input rule misfires on single/partial tildes —
+// swap for the strict double-tilde rule.
+const gfmFixed = gfm.filter((p) => p !== strikethroughInputRule);
+
+/* ── Shared EditorView ref for ProseMirror operations ────────────────── */
+
+// Re-export for external consumers
+export { getActiveEditorView } from "./editorViewRef";
+
+// Tracks real docChanged transactions on the current ProseMirror EditorState.
+// Resets to 0 on every EditorState.create() when switching notes/tabs in-place,
+// so any stale 200ms debounced markdownUpdated timer from the outgoing note is
+// ignored and can never overwrite the incoming note.
+const editRevisionKey = new PluginKey<number>("grimoire-edit-revision");
+const editRevisionPlugin = $prose(
+  () =>
+    new Plugin<number>({
+      key: editRevisionKey,
+      state: {
+        init: () => 0,
+        apply: (tr, rev) => (tr.docChanged && tr.getMeta("addToHistory") !== false ? rev + 1 : rev),
+      },
+    }),
+);
+
+interface GrimoireEditorProps {
+  noteId: string;
+  content: string;
+  onChange: (content: string) => void;
+  externalVersion?: number;
+  contentReady?: boolean;
+}
+
+const FM_RE = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/;
+
+function splitFrontmatter(content: string): { fm: string; body: string } {
+  const m = content.match(FM_RE);
+  return m ? { fm: m[0], body: content.slice(m[0].length) } : { fm: "", body: content };
+}
+
+/* ── Editor context menu helpers (ProseMirror API) ──────────────────── */
+
+const ICON_SIZE = 14;
+
+/** Replace the current selection with `text` via ProseMirror transaction. */
+function pmReplaceSelection(text: string): void {
+  const view = getActiveEditorView();
+  if (!view) return;
+  const { state } = view;
+  const { from, to } = state.selection;
+  const tr = state.tr.replaceWith(from, to, state.schema.text(text));
+  view.dispatch(tr);
+  view.focus();
+}
+
+/** Toggle a ProseMirror mark on the selection, with markdown text fallback. */
+function wrapSelection(prefix: string, suffix?: string): void {
+  const view = getActiveEditorView();
+  if (!view) return;
+  const { state } = view;
+
+  const markMap: Record<string, string> = {
+    "**": "strong", "*": "emphasis", "~~": "strike_through",
+    "==": "highlight",
+  };
+  const markName = markMap[prefix];
+  if (markName && state.schema.marks[markName] && !suffix) {
+    const markType = state.schema.marks[markName];
+    const { from, to } = state.selection;
+    if (from === to) return;
+    const hasMarkInRange = state.doc.rangeHasMark(from, to, markType);
+    const tr = hasMarkInRange
+      ? state.tr.removeMark(from, to, markType)
+      : state.tr.addMark(from, to, markType.create());
+    view.dispatch(tr);
+    view.focus();
+    return;
+  }
+  const { from, to } = state.selection;
+  const selected = state.doc.textBetween(from, to, "\n");
+  const open = prefix, close = suffix ?? prefix;
+  // Toggle off if the selection is already wrapped with these markers.
+  if (selected.startsWith(open) && selected.endsWith(close) && selected.length > open.length + close.length) {
+    view.dispatch(state.tr.insertText(selected.slice(open.length, selected.length - close.length), from, to));
+  } else {
+    view.dispatch(state.tr.insertText(open + selected + close, from, to));
+  }
+  view.focus();
+}
+
+/** Collect all top-level block ranges that overlap the selection [from, to]. */
+function getBlockRangesInRange(state: import("@milkdown/prose/state").EditorState, from: number, to: number): { from: number; to: number; node: import("@milkdown/prose/model").Node }[] {
+  const ranges: { from: number; to: number; node: import("@milkdown/prose/model").Node }[] = [];
+  const { doc } = state;
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (node.isBlock && !node.isAtom && node.type.spec.group !== "inline") {
+      ranges.push({ from: pos, to: pos + node.nodeSize, node });
+      return false;
+    }
+    return true;
+  });
+  return ranges;
+}
+
+/** Check if the selection is entirely inside a specific parent node type. */
+function isInsideNodeType(state: import("@milkdown/prose/state").EditorState, nodeType: string): boolean {
+  const { $from, $to } = state.selection;
+  for (let d = $from.depth; d > 0; d--) {
+    if ($from.node(d).type.name === nodeType) {
+      const parentEnd = $from.end(d);
+      const parentStart = $from.start(d);
+      if ($to.pos <= parentEnd && $to.pos >= parentStart) return true;
+    }
+  }
+  return false;
+}
+
+/** Find the depth of the nearest ancestor of a given node type. */
+function findAncestorDepth($pos: import("prosemirror-model").ResolvedPos, nodeType: string): number {
+  for (let d = $pos.depth; d > 0; d--) {
+    if ($pos.node(d).type.name === nodeType) return d;
+  }
+  return -1;
+}
+
+/** Lift the selection out of any list (bullet, ordered, or task). Returns true if a lift occurred. */
+function liftOutOfLists(view: import("@milkdown/prose/view").EditorView): boolean {
+  const { state } = view;
+  const { schema } = state;
+  const listItemType = schema.nodes.list_item;
+  if (!listItemType) return false;
+
+  let lifted = false;
+  let currentState = state;
+
+  // Repeatedly lift until no longer inside a list
+  for (let i = 0; i < 10; i++) {
+    const { $from } = currentState.selection;
+    let inList = false;
+    for (let d = $from.depth; d > 0; d--) {
+      const parent = $from.node(d);
+      if (parent.type.name === "bullet_list" || parent.type.name === "ordered_list") {
+        inList = true;
+        break;
+      }
+    }
+    if (!inList) break;
+
+    const cmd = liftListItem(listItemType);
+    if (cmd(currentState, (tr) => {
+      currentState = currentState.apply(tr);
+      view.updateState(currentState);
+      lifted = true;
+    })) {
+      continue;
+    }
+    break;
+  }
+
+  return lifted;
+}
+
+/** Lift the selection out of a blockquote. */
+function liftOutOfBlockquote(view: import("@milkdown/prose/view").EditorView): boolean {
+  const { state } = view;
+  if (!isInsideNodeType(state, "blockquote")) return false;
+
+  let lifted = false;
+  let currentState = state;
+  for (let i = 0; i < 5; i++) {
+    if (!isInsideNodeType(currentState, "blockquote")) break;
+    lift(currentState, (tr) => {
+      currentState = currentState.apply(tr);
+      view.updateState(currentState);
+      lifted = true;
+    });
+  }
+  return lifted;
+}
+
+/** Set all blocks in the selection to paragraph type. */
+function setAllBlocksToParagraph(view: import("@milkdown/prose/view").EditorView): void {
+  const { state } = view;
+  const { schema } = state;
+  if (!schema.nodes.paragraph) return;
+
+  let tr = state.tr;
+  const blocks = getBlockRangesInRange(state, state.selection.from, state.selection.to);
+
+  for (const block of blocks) {
+    if (block.node.type.name !== "paragraph" && block.node.type.isTextblock) {
+      tr = tr.setBlockType(block.from + 1, block.from + 1, schema.nodes.paragraph!);
+    }
+  }
+
+  if (tr.docChanged) view.dispatch(tr);
+}
+
+function applyParagraphFormat(format: string): void {
+  const view = getActiveEditorView();
+  if (!view) return;
+  const { state } = view;
+  const { schema } = state;
+
+  const headingMatch = format.match(/^(#{1,6})$/);
+
+  if (headingMatch && schema.nodes.heading) {
+    const level = headingMatch[1].length;
+    liftOutOfLists(view);
+    liftOutOfBlockquote(view);
+
+    const currentState = view.state;
+    let tr = currentState.tr;
+    const blocks = getBlockRangesInRange(currentState, currentState.selection.from, currentState.selection.to);
+    for (const block of blocks) {
+      if (block.node.type.isTextblock) {
+        tr = tr.setBlockType(block.from + 1, block.from + 1, schema.nodes.heading!, { level });
+      }
+    }
+    if (tr.docChanged) view.dispatch(tr);
+    view.focus();
+    return;
+  }
+
+  if (format === "") {
+    liftOutOfLists(view);
+    liftOutOfBlockquote(view);
+    setAllBlocksToParagraph(view);
+    view.focus();
+    return;
+  }
+
+  if (format === "- " || format === "* " || format === "+ ") {
+    const bulletListType = schema.nodes.bullet_list;
+    const listItemType = schema.nodes.list_item;
+    if (!bulletListType || !listItemType) return;
+
+    if (isInsideNodeType(view.state, "bullet_list")) {
+      liftOutOfLists(view);
+    } else {
+      liftOutOfLists(view);
+      liftOutOfBlockquote(view);
+      wrapInList(bulletListType)(view.state, view.dispatch);
+    }
+    view.focus();
+    return;
+  }
+
+  if (format === "1. ") {
+    const orderedListType = schema.nodes.ordered_list;
+    const listItemType = schema.nodes.list_item;
+    if (!orderedListType || !listItemType) return;
+
+    if (isInsideNodeType(view.state, "ordered_list")) {
+      liftOutOfLists(view);
+    } else {
+      liftOutOfLists(view);
+      liftOutOfBlockquote(view);
+      wrapInList(orderedListType)(view.state, view.dispatch);
+    }
+    view.focus();
+    return;
+  }
+
+  if (format === "- [ ] ") {
+    const bulletListType = schema.nodes.bullet_list;
+    const listItemType = schema.nodes.list_item;
+    if (!bulletListType || !listItemType) return;
+
+    if (isInsideNodeType(view.state, "bullet_list") && isInsideNodeType(view.state, "list_item")) {
+      const { $from } = view.state.selection;
+      const listItemDepth = findAncestorDepth($from, "list_item");
+      if (listItemDepth > 0) {
+        const listItemNode = $from.node(listItemDepth);
+        if (listItemNode.attrs.checked !== undefined) {
+          liftOutOfLists(view);
+          view.focus();
+          return;
+        }
+      }
+    }
+
+    liftOutOfLists(view);
+    liftOutOfBlockquote(view);
+
+    // Milkdown GFM uses bullet_list with checked attribute on list_item for task lists
+    wrapInList(bulletListType)(view.state, (tr) => {
+      let modifiedTr = tr;
+      const { from, to } = tr.selection;
+      tr.doc.nodesBetween(from, to, (node, pos) => {
+        if (node.type.name === "list_item" && node.attrs.checked !== undefined) {
+          modifiedTr = modifiedTr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: false });
+        }
+        return false;
+      });
+      view.dispatch(modifiedTr);
+    });
+    view.focus();
+    return;
+  }
+
+  if (format === "> ") {
+    const blockquoteType = schema.nodes.blockquote;
+    if (!blockquoteType) return;
+
+    if (isInsideNodeType(view.state, "blockquote")) {
+      liftOutOfBlockquote(view);
+    } else {
+      liftOutOfLists(view);
+      wrapIn(blockquoteType)(view.state, view.dispatch);
+    }
+    view.focus();
+    return;
+  }
+
+  view.focus();
+}
+
+/** Insert text at cursor position. */
+function insertAtCursor(text: string): void {
+  pmReplaceSelection(text);
+}
+
+/* ── Menu item builders ──────────────────────────────────────────────── */
+
+function buildFormatSubmenu(): MenuItemDef[] {
+  return [
+    { label: "Bold", icon: <Bold size={ICON_SIZE} />, shortcut: "Ctrl+B", onClick: () => wrapSelection("**") },
+    { label: "Italic", icon: <Italic size={ICON_SIZE} />, shortcut: "Ctrl+I", onClick: () => wrapSelection("*") },
+    { label: "Strikethrough", icon: <Strikethrough size={ICON_SIZE} />, onClick: () => wrapSelection("~~") },
+    { label: "Highlight", icon: <Highlighter size={ICON_SIZE} />, onClick: () => wrapSelection("==") },
+    { separator: true, label: "" },
+    { label: "Code", icon: <Code size={ICON_SIZE} />, onClick: () => wrapSelection("`") },
+    { label: "Math", icon: <Sigma size={ICON_SIZE} />, onClick: () => wrapSelection("$") },
+    { label: "Comment", icon: <MessageSquareOff size={ICON_SIZE} />, onClick: () => wrapSelection("%%") },
+    { separator: true, label: "" },
+    { label: "Clear formatting", icon: <RemoveFormatting size={ICON_SIZE} />, onClick: () => {
+      const view = getActiveEditorView();
+      if (!view) return;
+      const { state } = view;
+      const { from, to } = state.selection;
+
+      const allMarkTypes = Object.values(state.schema.marks);
+      let tr = state.tr;
+      for (const markType of allMarkTypes) {
+        tr = tr.removeMark(from, to, markType);
+      }
+      if (tr.docChanged) view.dispatch(tr);
+
+      liftOutOfLists(view);
+      liftOutOfBlockquote(view);
+      setAllBlocksToParagraph(view);
+      view.focus();
+    }},
+  ];
+}
+
+function buildParagraphSubmenu(): MenuItemDef[] {
+  return [
+    { label: "Bullet list", icon: <List size={ICON_SIZE} />, onClick: () => applyParagraphFormat("- ") },
+    { label: "Numbered list", icon: <ListOrdered size={ICON_SIZE} />, onClick: () => applyParagraphFormat("1. ") },
+    { label: "Task list", icon: <ListChecks size={ICON_SIZE} />, onClick: () => applyParagraphFormat("- [ ] ") },
+    { separator: true, label: "" },
+    { label: "Heading 1", icon: <Heading1 size={ICON_SIZE} />, onClick: () => applyParagraphFormat("#") },
+    { label: "Heading 2", icon: <Heading2 size={ICON_SIZE} />, onClick: () => applyParagraphFormat("##") },
+    { label: "Heading 3", icon: <Heading3 size={ICON_SIZE} />, onClick: () => applyParagraphFormat("###") },
+    { label: "Heading 4", icon: <Heading4 size={ICON_SIZE} />, onClick: () => applyParagraphFormat("####") },
+    { label: "Heading 5", icon: <Heading5 size={ICON_SIZE} />, onClick: () => applyParagraphFormat("#####") },
+    { label: "Heading 6", icon: <Heading6 size={ICON_SIZE} />, onClick: () => applyParagraphFormat("######") },
+    { separator: true, label: "" },
+    { label: "Body", icon: <Pilcrow size={ICON_SIZE} />, onClick: () => applyParagraphFormat("") },
+    { label: "Quote", icon: <Quote size={ICON_SIZE} />, onClick: () => applyParagraphFormat("> ") },
+  ];
+}
+
+function buildInsertSubmenu(): MenuItemDef[] {
+  return [
+    { label: "Horizontal rule", icon: <Minus size={ICON_SIZE} />, onClick: () => insertAtCursor("\n---\n") },
+    { label: "Code block", icon: <Code2 size={ICON_SIZE} />, onClick: () => insertAtCursor("\n```\n\n```\n") },
+    { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: () => insertAtCursor("\n| Column 1 | Column 2 |\n| --- | --- |\n| | |\n") },
+    { label: "Image", icon: <ImageIcon size={ICON_SIZE} />, onClick: () => insertAtCursor("![alt](url)") },
+    { separator: true, label: "" },
+    { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: () => insertAtCursor("\n> [!info]\n> \n") },
+  ];
+}
+
+function buildAISubmenu(presets: { id: string; name: string; prompt: string }[], inlineAI: AIRoleConfig): MenuItemDef[] {
+  const items: MenuItemDef[] = [
+    {
+      label: "Summarize", icon: <Sparkles size={ICON_SIZE} />,
+      onClick: async () => {
+        const applySafeReplacement = (view: EditorView, from: number, to: number, expectedText: string, result: string) => {
+          if (getActiveEditorView() !== view) return;
+          const size = view.state.doc.content.size;
+          if (from < 0 || to > size || from > to) return;
+          if (view.state.doc.textBetween(from, to, " ", " ") !== expectedText) return;
+          view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.text(result)));
+          view.focus();
+        };
+        const view = getActiveEditorView();
+        if (!view) return;
+        const { from, to } = view.state.selection;
+        if (from === to) return;
+        const text = view.state.doc.textBetween(from, to, " ", " ");
+        if (!text.trim()) return;
+        try {
+          let result = "";
+          for await (const chunk of streamChat(inlineAI, [{ role: "user", content: `Summarize the following text concisely:\n\n${text}` }])) {
+            result += chunk;
+          }
+          applySafeReplacement(view, from, to, text, result);
+        } catch (err) { console.error("AI summarize error:", err); }
+      },
+    },
+    {
+      label: "Expand", icon: <Expand size={ICON_SIZE} />,
+      onClick: async () => {
+        const view = getActiveEditorView();
+        if (!view) return;
+        const { from, to } = view.state.selection;
+        if (from === to) return;
+        const text = view.state.doc.textBetween(from, to, " ", " ");
+        if (!text.trim()) return;
+        try {
+          let result = "";
+          for await (const chunk of streamChat(inlineAI, [{ role: "user", content: `Expand and elaborate on the following text while keeping the same style:\n\n${text}` }])) {
+            result += chunk;
+          }
+          if (getActiveEditorView() !== view) return;
+          const size = view.state.doc.content.size;
+          if (from >= 0 && to <= size && from <= to && view.state.doc.textBetween(from, to, " ", " ") === text) {
+            view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.text(result)));
+            view.focus();
+          }
+        } catch (err) { console.error("AI expand error:", err); }
+      },
+    },
+    {
+      label: "Rewrite", icon: <PenLine size={ICON_SIZE} />,
+      onClick: async () => {
+        const view = getActiveEditorView();
+        if (!view) return;
+        const { from, to } = view.state.selection;
+        if (from === to) return;
+        const text = view.state.doc.textBetween(from, to, " ", " ");
+        if (!text.trim()) return;
+        try {
+          let result = "";
+          for await (const chunk of streamChat(inlineAI, [{ role: "user", content: `Rewrite the following text to improve clarity and flow while preserving the meaning:\n\n${text}` }])) {
+            result += chunk;
+          }
+          if (getActiveEditorView() !== view) return;
+          const size = view.state.doc.content.size;
+          if (from >= 0 && to <= size && from <= to && view.state.doc.textBetween(from, to, " ", " ") === text) {
+            view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.text(result)));
+            view.focus();
+          }
+        } catch (err) { console.error("AI rewrite error:", err); }
+      },
+    },
+  ];
+
+  if (presets.length > 0) {
+    items.push({ separator: true, label: "" });
+    for (const preset of presets) {
+      items.push({
+        label: preset.name, icon: <Wand2 size={ICON_SIZE} />,
+        onClick: async () => {
+          const view = getActiveEditorView();
+          if (!view) return;
+          const { from, to } = view.state.selection;
+          if (from === to) return;
+          const text = view.state.doc.textBetween(from, to, " ", " ");
+          if (!text.trim()) return;
+          try {
+            let result = "";
+            const prompt = preset.prompt.includes(text) ? preset.prompt : `${preset.prompt}\n\n${text}`;
+            for await (const chunk of streamChat(inlineAI, [{ role: "user", content: prompt }])) {
+              result += chunk;
+            }
+            if (getActiveEditorView() !== view) return;
+            const size = view.state.doc.content.size;
+            if (from >= 0 && to <= size && from <= to && view.state.doc.textBetween(from, to, " ", " ") === text) {
+              view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.text(result)));
+              view.focus();
+            }
+          } catch (err) { console.error("AI preset error:", err); }
+        },
+      });
+    }
+  }
+
+  return items;
+}
+
+function buildEditorContextMenuItems(
+  linkUrl: string | null,
+  aiSubmenu: MenuItemDef[] | undefined,
+  vaultPathRef: React.MutableRefObject<string | null>,
+  attachmentFolderRef: React.MutableRefObject<string>
+): MenuItemDef[] {
+  const linkItems: MenuItemDef[] = linkUrl?.startsWith("http")
+    ? [{ label: "Open in browser", icon: <ExternalLink size={ICON_SIZE} />, onClick: () => window.open(linkUrl, "_blank") }, { separator: true, label: "" }]
+    : [];
+  const aiItems: MenuItemDef[] = aiSubmenu && aiSubmenu.length > 0
+    ? [{ label: "AI Agent", icon: <Wand2 size={ICON_SIZE} />, submenu: aiSubmenu }, { separator: true, label: "" }]
+    : [];
+  return [
+    ...linkItems,
+    ...aiItems,
+    {
+      label: "Add link", icon: <Link size={ICON_SIZE} />, shortcut: "Ctrl+K",
+      onClick: () => {
+        wrapSelection("[[", "]]");
+      },
+    },
+    {
+      label: "Add external link", icon: <ExternalLink size={ICON_SIZE} />,
+      onClick: () => {
+        const view = getActiveEditorView();
+        if (!view) return;
+        const { from, to } = view.state.selection;
+        const text = view.state.doc.textBetween(from, to, "\n") || "text";
+        pmReplaceSelection(`[${text}](url)`);
+      },
+    },
+    { separator: true, label: "" },
+    { label: "Format", submenu: buildFormatSubmenu() },
+    { separator: true, label: "" },
+    { label: "Paragraph", submenu: buildParagraphSubmenu() },
+    { separator: true, label: "" },
+    { label: "Insert", submenu: buildInsertSubmenu() },
+    { separator: true, label: "" },
+    {
+      label: "Cut", icon: <Scissors size={ICON_SIZE} />, shortcut: "Ctrl+X",
+      onClick: () => {
+        const view = getActiveEditorView();
+        if (!view) return;
+        const { from, to } = view.state.selection;
+        const text = view.state.doc.textBetween(from, to, "\n");
+        navigator.clipboard.writeText(text).catch((err) => console.warn("Clipboard write failed:", err));
+        view.dispatch(view.state.tr.deleteSelection());
+        view.focus();
+      },
+    },
+    {
+      label: "Copy", icon: <Copy size={ICON_SIZE} />, shortcut: "Ctrl+C",
+      onClick: () => {
+        const view = getActiveEditorView();
+        if (!view) return;
+        const { from, to } = view.state.selection;
+        const text = view.state.doc.textBetween(from, to, "\n");
+        navigator.clipboard.writeText(text).catch((err) => console.warn("Clipboard write failed:", err));
+      },
+    },
+    {
+      label: "Paste", icon: <ClipboardPaste size={ICON_SIZE} />, shortcut: "Ctrl+V",
+      onClick: async () => {
+        const view = getActiveEditorView();
+        if (!view) return;
+        // Try clipboard API with HTML support (execCommand("paste") is broken on WebKitGTK/Wayland)
+        try {
+          const items = await navigator.clipboard.read();
+          for (const item of items) {
+            // Check for image first
+            const imageType = item.types.find((t) => t.startsWith("image/"));
+            if (imageType) {
+              const blob = await item.getType(imageType);
+              // Create a File from the Blob if it's not already one (handleImageFile expects File)
+              const file = new File([blob], `pasted_image.${imageType.split("/")[1]}`, { type: imageType });
+              const { handleImageFile } = await import("./clipboardImagePlugin");
+              handleImageFile(view, file, { vaultPath: vaultPathRef, attachmentFolder: attachmentFolderRef });
+              return;
+            }
+
+            if (item.types.includes("text/html")) {
+              const blob = await item.getType("text/html");
+              const html = await blob.text();
+              const { parseSanitizedHtml } = await import("../../lib/sanitize");
+              const wrapper = parseSanitizedHtml(html);
+              const { DOMParser: PmDOMParser } = await import("prosemirror-model");
+              const parser = PmDOMParser.fromSchema(view.state.schema);
+              const slice = parser.parseSlice(wrapper);
+              const { from, to } = view.state.selection;
+              view.dispatch(view.state.tr.replaceRange(from, to, slice));
+              view.focus();
+              return;
+            }
+          }
+          // No HTML — fall through to plain text
+          const text = await navigator.clipboard.readText();
+          pmReplaceSelection(text);
+        } catch {
+          // Final fallback: plain text read
+          navigator.clipboard.readText().then((text) => {
+            pmReplaceSelection(text);
+          }).catch((err) => {
+            console.warn("Clipboard read failed:", err);
+          });
+        }
+      },
+    },
+    {
+      label: "Paste as plain text", icon: <ClipboardType size={ICON_SIZE} />, shortcut: "Ctrl+Shift+V",
+      onClick: () => {
+        navigator.clipboard.readText().then((text) => {
+          pmReplaceSelection(text);
+        }).catch((err) => {
+          console.warn("Clipboard read failed:", err);
+        });
+      },
+    },
+    { separator: true, label: "" },
+    {
+      label: "Select all", icon: <MousePointerClick size={ICON_SIZE} />, shortcut: "Ctrl+A",
+      onClick: () => {
+        const view = getActiveEditorView();
+        if (!view) return;
+        const tr = view.state.tr.setSelection(new AllSelection(view.state.doc));
+        view.dispatch(tr);
+        view.focus();
+      },
+    },
+  ];
+}
+
+/* ── Inner Milkdown editor component ─────────────────────────────────── */
+
+interface InnerProps {
+  body: string;
+  noteId: string;
+  externalVersion: number;
+  contentReady: boolean;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+  fmRef: React.MutableRefObject<string>;
+  onChangeRef: React.MutableRefObject<(content: string) => void>;
+  vaultPathRef: React.MutableRefObject<string | null>;
+  notesRef: React.MutableRefObject<Note[]>;
+  autocompleteEnabledRef: React.MutableRefObject<boolean>;
+  calloutsEnabledRef: React.MutableRefObject<boolean>;
+  noteEmbedsEnabledRef: React.MutableRefObject<boolean>;
+  spellCheckRef: React.MutableRefObject<boolean>;
+  attachmentFolderRef: React.MutableRefObject<string>;
+  mediaAutoplayRef: React.MutableRefObject<boolean>;
+  wikilinkFormatRef: React.MutableRefObject<string>;
+  noteFolderRef: React.MutableRefObject<string>;
+  /** When true (source/reading mode), clears activeEditorView so callers
+   *  know the editor is not interactive. History/state are preserved
+   *  so switching back to edit mode restores undo history and cursor. */
+  isHidden: boolean;
+}
+
+function selectUntitledHeading(view: EditorView): void {
+  requestAnimationFrame(() => {
+    try {
+      const { doc } = view.state;
+      const firstChild = doc.firstChild;
+      if (firstChild && firstChild.type.name === "heading") {
+        const from = 1;
+        const to = from + firstChild.textContent.length;
+        const tr = view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, from, to)
+        );
+        view.dispatch(tr);
+        view.focus();
+      }
+    } catch { /* non-critical */ }
+  });
+}
+
+function MilkdownEditor({
+  body, noteId, externalVersion, contentReady, scrollContainerRef,
+  fmRef, onChangeRef, vaultPathRef, notesRef,
+  autocompleteEnabledRef, calloutsEnabledRef, noteEmbedsEnabledRef, spellCheckRef,
+  attachmentFolderRef, mediaAutoplayRef, wikilinkFormatRef, noteFolderRef,
+  isHidden,
+}: InnerProps) {
+  const markUnsaved = useStore((s) => s.markUnsaved);
+
+  // True once the user actually edits this note's doc (keystroke/paste/drop/IME),
+  // set immediately via the DOM "input" event — BEFORE Milkdown's 200ms
+  // markdownUpdated debounce. Gates the on-demand serializer so a mere
+  // view/mode-switch of an untouched note never serializes (which would rewrite
+  // the file with Milkdown's reformatting, e.g. GFM table padding).
+  const editedRef = useRef(false);
+  const activeNoteIdRef = useRef<string>(contentReady ? noteId : "");
+  const loadedDocKeyRef = useRef<string | null>(contentReady ? `${noteId}:${externalVersion}` : null);
+  const suppressListenerRef = useRef(false);
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const imageEmbedPlugin = useMemo(() => makeImageEmbedPlugin(vaultPathRef, mediaAutoplayRef, noteFolderRef), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const autocompletePlugin = useMemo(() => makeWikilinkAutocompletePlugin(notesRef, autocompleteEnabledRef, wikilinkFormatRef), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const calloutsPlugin = useMemo(() => makeCalloutsPlugin(calloutsEnabledRef), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const noteEmbedPlugin = useMemo(() => makeNoteEmbedPlugin(notesRef, noteEmbedsEnabledRef), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const clipboardImagePlugin = useMemo(() => makeClipboardImagePlugin({ vaultPath: vaultPathRef, attachmentFolder: attachmentFolderRef, activeNoteId: activeNoteIdRef }), []);
+
+  useEditor((container) =>
+    Editor.make()
+      .config((ctx) => {
+        ctx.set(rootCtx, container);
+        ctx.set(defaultValueCtx, contentReady ? body : "");
+        // Serialize with Obsidian-conventional markers so a round-trip
+        // through Edit mode doesn't reformat the source (- bullets, * for
+        // emphasis/strong, backtick fences).
+        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
+          ...prev,
+          bullet: "-" as const,
+          listItemIndent: "one" as const,
+          emphasis: "*" as const,
+          strong: "*" as const,
+          fence: "`" as const,
+          fences: true,
+          rule: "-" as const,
+          // Don't reformat table column widths or alignment on every edit.
+          // remark-stringify defaults both to true which rewrites the source.
+          tableCellPadding: false,
+          tablePipeAlign: false,
+          // Preserve blank lines + keep tight lists tight (see blankLinePlugin).
+          join: [...(prev.join ?? []), grimoireFlowJoin],
+        }));
+        ctx.update(editorViewOptionsCtx, (prev) => ({
+          ...prev,
+          // When spellcheck is off, also disable the mobile keyboard's autocorrect
+          // and auto-capitalisation so it stops rewriting what you type.
+          attributes: {
+            class: "grimoire-prose",
+            spellcheck: String(spellCheckRef.current),
+            autocorrect: spellCheckRef.current ? "on" : "off",
+            autocapitalize: spellCheckRef.current ? "sentences" : "off",
+          },
+        }));
+        ctx.get(listenerCtx).markdownUpdated((listenerCtxArg, markdown) => {
+          if (suppressListenerRef.current) return;
+          // Ignore stale 200ms debounced timers from an outgoing note after an
+          // in-place EditorState swap (editRevision resets to 0 on every swap).
+          try {
+            const view = listenerCtxArg.get(editorViewCtx);
+            if ((editRevisionKey.getState(view.state) ?? 0) === 0) return;
+          } catch {
+            return;
+          }
+          const currentNoteId = activeNoteIdRef.current;
+          if (!currentNoteId) return;
+          // cleanContent only applies to Milkdown-serialized output (remark-stringify
+          // over-escapes backslashes; Source/Vim modes must NOT run through this).
+          editedRef.current = true; // backstop for the DOM "input" flag
+          onChangeRef.current(cleanContent(fmRef.current + markdown));
+          markUnsaved(currentNoteId);
+        });
+      })
+      .use(commonmarkFixed)
+      // Must run before plugins that replace nodes (e.g. latex block
+      // conversion) so block positions still describe the source text.
+      .use(remarkPreserveBlankLinesPlugin)
+      .use(emphasisStarFixInputRule)
+      .use(strongStarFixInputRule)
+      .use(strongUnderscoreFixInputRule)
+      .use(gfmFixed)
+      .use(strikethroughFixInputRule)
+      .use(history)
+      .use(listener)
+      .use(editRevisionPlugin)
+      .use(clipboardImagePlugin) // Must be before clipboard to intercept image pastes
+      .use(clipboard)
+      .use(trailing)
+      .use(wikilinkPlugin)
+      .use(imageEmbedPlugin)
+      .use(autocompletePlugin)
+      .use(calloutsPlugin)
+      .use(noteEmbedPlugin)
+      .use(highlightPlugin)
+      .use(taskCheckboxPlugin)
+      .use(latexPlugins)
+      .use(formatWrapPlugin)
+      .use(listBackspacePlugin)
+      .use(editableCodeBlockPlugin)
+      .use(codeBlockGapCursorKeymap)
+      .use(gapCursorBase)
+      .use(navigationKeymapPlugin)
+  );
+
+  // Expose ProseMirror EditorView via useInstance for context menu + plugin API.
+  // When isHidden (source/reading mode), the editor stays mounted but the ref
+  // is cleared so callers know it is not currently the active editing surface.
+  // The cleanup from the previous run clears the ref when isHidden becomes true;
+  // the new run re-registers it when isHidden becomes false.
+  const initialBodyRef = useRef(body);
+  const [loading, getEditor] = useInstance();
+
+  // In-place document swap across note/tab switches and external reloads.
+  // Reuses the mounted Milkdown Editor & ProseMirror EditorView instead of
+  // tearing down and reinitializing all plugins on every click, while
+  // EditorState.create() creates a fresh undo/redo history and plugin state
+  // so Ctrl+Z can never leak across notes.
+  useLayoutEffect(() => {
+    if (!contentReady) {
+      activeNoteIdRef.current = "";
+      return;
+    }
+    if (loading) return;
+    const docKey = `${noteId}:${externalVersion}`;
+    if (loadedDocKeyRef.current === docKey) {
+      activeNoteIdRef.current = noteId;
+      return;
+    }
+    try {
+      const editor = getEditor();
+      const view = editor.ctx.get(editorViewCtx);
+      const prevNoteId = activeNoteIdRef.current;
+      if (prevNoteId && prevNoteId !== noteId) {
+        const scrollEl = scrollContainerRef.current;
+        saveNoteViewport(prevNoteId, {
+          scrollTop: scrollEl ? scrollEl.scrollTop : 0,
+          cursorPos: view.state.selection.from,
+        });
+      }
+      const parser = editor.ctx.get(parserCtx);
+      const doc = parser(body);
+      if (!doc) {
+        activeNoteIdRef.current = "";
+        editedRef.current = false;
+        return;
+      }
+      suppressListenerRef.current = true;
+      try {
+        const nextState = EditorState.create({
+          schema: view.state.schema,
+          doc,
+          plugins: view.state.plugins,
+        });
+        view.updateState(nextState);
+      } finally {
+        suppressListenerRef.current = false;
+      }
+      loadedDocKeyRef.current = docKey;
+      activeNoteIdRef.current = noteId;
+      editedRef.current = false;
+      if (scrollContainerRef.current && !getNoteViewport(noteId)) {
+        scrollContainerRef.current.scrollTop = 0;
+      }
+      if (body.startsWith("# Untitled")) {
+        selectUntitledHeading(view);
+      }
+    } catch (err) {
+      activeNoteIdRef.current = "";
+      editedRef.current = false;
+      console.warn("Could not swap Milkdown document in-place:", err);
+    }
+  }, [loading, getEditor, noteId, externalVersion, contentReady, body, scrollContainerRef]);
+
+  useEffect(() => {
+    const expectedDocKey = `${noteId}:${externalVersion}`;
+    if (loading || isHidden || !contentReady || loadedDocKeyRef.current !== expectedDocKey) return;
+    let capturedView: EditorView | null = null;
+    let capturedFocusHandler: (() => void) | null = null;
+    let capturedInputHandler: (() => void) | null = null;
+    let capturedSerializer: (() => string | null) | null = null;
+    try {
+      const editor = getEditor();
+      const view = editor.ctx.get(editorViewCtx);
+      capturedView = view;
+      const serializeNow = () => {
+        const v = editor.ctx.get(editorViewCtx);
+        return fmRef.current + editor.ctx.get(serializerCtx)(v.state.doc);
+      };
+      const makeActive = () => {
+        setActiveEditorView(view);
+        setActiveMarkdownGetter(serializeNow);
+      };
+      makeActive();
+      const gatedGetter = () => {
+        const v = editor.ctx.get(editorViewCtx);
+        const dirty = editedRef.current || (editRevisionKey.getState(v.state) ?? 0) > 0;
+        return dirty ? serializeNow() : null;
+      };
+      registerMarkdownGetter(noteId, gatedGetter);
+      capturedSerializer = gatedGetter;
+      const markEdited = () => { editedRef.current = true; };
+      view.dom.addEventListener("input", markEdited);
+      capturedInputHandler = markEdited;
+      view.dom.addEventListener("focusin", makeActive);
+      capturedFocusHandler = makeActive;
+
+      // For new "Untitled" notes, select the title text once on initial mount
+      if (!editedRef.current && initialBodyRef.current.startsWith("# Untitled") && loadedDocKeyRef.current === `${noteId}:${externalVersion}`) {
+        selectUntitledHeading(view);
+      }
+    } catch (err) {
+      console.warn("Could not capture EditorView:", err);
+    }
+    return () => {
+      if (capturedView && capturedFocusHandler) {
+        capturedView.dom.removeEventListener("focusin", capturedFocusHandler);
+      }
+      if (capturedView && capturedInputHandler) {
+        capturedView.dom.removeEventListener("input", capturedInputHandler);
+      }
+      if (capturedSerializer) {
+        unregisterMarkdownGetter(noteId, capturedSerializer);
+      }
+      if (getActiveEditorView() === capturedView) {
+        setActiveEditorView(null);
+        setActiveMarkdownGetter(null);
+      }
+    };
+  }, [loading, getEditor, fmRef, isHidden, noteId, contentReady, externalVersion]);
+
+  return <Milkdown />;
+}
+
+/* ── Main editor wrapper ─────────────────────────────────────────────── */
+
+export default function GrimoireEditor({
+  noteId,
+  content,
+  onChange,
+  externalVersion = 0,
+  contentReady = true,
+}: GrimoireEditorProps) {
+  const {
+    showPreview, setShowPreview, notes, openNoteRespectingSetting, addNote, vaultPath, vimMode,
+    linkAutocompleteEnabled, calloutsEnabled, noteEmbedsEnabled, spellCheck,
+    editorMode, readOnlyNoteIds, defaultAttachmentFolder, mediaAutoplay,
+    wikilinkFormat, aiPromptPresets, inlineAI,
+  } = useStore(useShallow((s) => ({
+    showPreview: s.showPreview, setShowPreview: s.setShowPreview,
+    notes: s.notes, openNoteRespectingSetting: s.openNoteRespectingSetting, addNote: s.addNote,
+    vaultPath: s.vaultPath, vimMode: s.vimMode,
+    linkAutocompleteEnabled: s.linkAutocompleteEnabled, calloutsEnabled: s.calloutsEnabled,
+    noteEmbedsEnabled: s.noteEmbedsEnabled, spellCheck: s.spellCheck,
+    editorMode: s.editorMode, readOnlyNoteIds: s.readOnlyNoteIds,
+    defaultAttachmentFolder: s.defaultAttachmentFolder, mediaAutoplay: s.mediaAutoplay,
+    wikilinkFormat: s.wikilinkFormat, aiPromptPresets: s.aiPromptPresets, inlineAI: s.inlineAI,
+  })));
+
+  const isReadOnly = readOnlyNoteIds.includes(noteId) || editorMode === "read";
+  const isLargeFile = content.length > 500_000;
+  const isSourceMode = (editorMode === "source" || isLargeFile) && !isReadOnly;
+
+  const { fm, body } = useMemo(() => splitFrontmatter(content), [content]);
+  const fmRef = useRef(fm);
+  const onChangeRef = useRef(onChange);
+  const vaultPathRef = useRef(vaultPath);
+  const notesRef = useRef(notes);
+  const autocompleteEnabledRef = useRef(linkAutocompleteEnabled);
+  const calloutsEnabledRef = useRef(calloutsEnabled);
+  const noteEmbedsEnabledRef = useRef(noteEmbedsEnabled);
+  const spellCheckRef = useRef(spellCheck);
+  const attachmentFolderRef = useRef(defaultAttachmentFolder || "attachments");
+  const mediaAutoplayRef = useRef(useStore.getState().mediaAutoplay);
+  const wikilinkFormatRef = useRef(wikilinkFormat);
+  const noteFolder = noteId.includes("/") ? noteId.substring(0, noteId.lastIndexOf("/")) : "";
+  const noteFolderRef = useRef(noteFolder);
+  // Keep refs synchronously current before MilkdownEditor's useLayoutEffect runs
+  fmRef.current = fm;
+  onChangeRef.current = onChange;
+  noteFolderRef.current = noteFolder;
+
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; linkUrl: string | null; spell: SpellContext | null } | null>(null);
+  const [showFindBar, setShowFindBar] = useState(false);
+  const [findBarReplace, setFindBarReplace] = useState(false);
+  const editorContainerRef = useRef<HTMLDivElement>(null);
+  const readingContainerRef = useRef<HTMLDivElement>(null);
+  const milkdownScrollRef = useRef<HTMLDivElement>(null);
+
+  // Ctrl+F / Ctrl+H opens FindBar in all modes except vim (which has its own / search).
+  // In source mode, searchKeymap is intentionally absent from SourceEditor so
+  // this window listener is the sole Ctrl+F/H handler — no duplicate panels.
+  useEffect(() => {
+    if (vimMode) return;
+    const handler = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "f" || e.key === "h")) {
+        e.preventDefault();
+        setFindBarReplace(e.key === "h");
+        setShowFindBar(true);
+      }
+    };
+    const openHandler = (e: Event) => {
+      const detail = (e as CustomEvent<{ replace?: boolean }>).detail;
+      setFindBarReplace(Boolean(detail?.replace));
+      setShowFindBar(true);
+    };
+    window.addEventListener("keydown", handler);
+    window.addEventListener("grimoire:open-findbar", openHandler);
+    return () => {
+      window.removeEventListener("keydown", handler);
+      window.removeEventListener("grimoire:open-findbar", openHandler);
+    };
+  }, [vimMode]);
+
+  useEffect(() => { fmRef.current = fm; }, [fm]);
+  useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
+  useEffect(() => { vaultPathRef.current = vaultPath; }, [vaultPath]);
+  useEffect(() => { notesRef.current = notes; }, [notes]);
+  useEffect(() => { autocompleteEnabledRef.current = linkAutocompleteEnabled; }, [linkAutocompleteEnabled]);
+  useEffect(() => { wikilinkFormatRef.current = wikilinkFormat; }, [wikilinkFormat]);
+  useEffect(() => {
+    calloutsEnabledRef.current = calloutsEnabled;
+    const view = getActiveEditorView();
+    if (view) view.dispatch(view.state.tr);
+  }, [calloutsEnabled]);
+  useEffect(() => {
+    noteEmbedsEnabledRef.current = noteEmbedsEnabled;
+    const view = getActiveEditorView();
+    if (view) view.dispatch(view.state.tr);
+  }, [noteEmbedsEnabled]);
+  useEffect(() => {
+    spellCheckRef.current = spellCheck;
+    // Update ProseMirror contenteditable attribute in live editor. The editable
+    // root carries BOTH classes (ProseMirror adds "ProseMirror"; we set
+    // "grimoire-prose" via editorProps), so they are the SAME element — a
+    // descendant selector (".grimoire-prose .ProseMirror") matched nothing and
+    // the toggle silently never applied.
+    const el = document.querySelector(".grimoire-prose.ProseMirror");
+    if (el) el.setAttribute("spellcheck", String(spellCheck));
+  }, [spellCheck]);
+  useEffect(() => { attachmentFolderRef.current = defaultAttachmentFolder || "attachments"; }, [defaultAttachmentFolder]);
+  useEffect(() => { noteFolderRef.current = noteId.includes("/") ? noteId.substring(0, noteId.lastIndexOf("/")) : ""; }, [noteId]);
+  useEffect(() => { mediaAutoplayRef.current = mediaAutoplay; }, [mediaAutoplay]);
+
+  // Scroll to line from vault search / heading / block link (retry until view is ready)
+  const pendingScrollNoteId = useStore((s) => s.pendingScrollNoteId);
+  const pendingScrollLine = useStore((s) => s.pendingScrollLine);
+  useEffect(() => {
+    // SourceEditor and VimEditor consume pendingScrollLine directly
+    if (isSourceMode || (vimMode && !isReadOnly)) return;
+    let cancelled = false;
+    let retries = 0;
+    function attemptScroll() {
+      const { pendingScrollLine: line, pendingScrollNoteId: nid } = useStore.getState();
+      if (cancelled || line == null || nid !== noteId) return;
+
+      if (isReadOnly) {
+        const container = readingContainerRef.current;
+        if (!container) {
+          if (retries++ < 20) requestAnimationFrame(attemptScroll);
+          return;
+        }
+        useStore.setState({ pendingScrollLine: null, pendingScrollNoteId: null });
+        const lines = content.split(/\r?\n/);
+        const targetText = (lines[Math.max(0, (line as number) - 1)] ?? "").replace(/^#+\s*/, "").replace(/\s+\^[A-Za-z0-9_-]+\s*$/, "").trim();
+        if (targetText) {
+          const headings = Array.from(container.querySelectorAll("h1, h2, h3, h4, h5, h6, p, li"));
+          const found = headings.find((el) => (el.textContent ?? "").trim().toLowerCase().includes(targetText.toLowerCase()));
+          if (found) {
+            found.scrollIntoView({ behavior: "smooth", block: "start" });
+            return;
+          }
+        }
+        const ratio = Math.min(1, Math.max(0, ((line as number) - 1) / Math.max(1, lines.length)));
+        container.scrollTo({ top: Math.round(ratio * Math.max(0, container.scrollHeight - container.clientHeight)), behavior: "smooth" });
+        return;
+      }
+
+      const view = getActiveEditorView();
+      if (!view) {
+        // Editor not ready yet — retry on next frame
+        if (retries++ < 20) requestAnimationFrame(attemptScroll);
+        return;
+      }
+      // Editor is ready; clear pending state and scroll
+      useStore.setState({ pendingScrollLine: null, pendingScrollNoteId: null });
+      // Adjust line number: search result uses raw file line numbers,
+      // but ProseMirror document starts after frontmatter.
+      const fmLineCount = fm ? (fm.match(/\n/g)?.length ?? 0) : 0;
+      const targetLine = (line as number) - fmLineCount;
+      if (targetLine < 1) return;
+      const { text, mapping } = buildTextMap(view.state.doc);
+      let currentLine = 1;
+      let pos = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (currentLine === targetLine) {
+          pos = mapping[i];
+          break;
+        }
+        if (text[i] === '\n') currentLine++;
+      }
+      if (pos > 0) {
+        const tr = view.state.tr.setSelection(TextSelection.create(view.state.doc, pos, pos));
+        tr.scrollIntoView();
+        view.dispatch(tr);
+        view.focus();
+      }
+    }
+    attemptScroll();
+    return () => { cancelled = true; };
+  }, [noteId, pendingScrollNoteId, pendingScrollLine, fm, isReadOnly, isSourceMode, vimMode, content]);
+
+  // Save & restore scroll/cursor position for Live Preview (Milkdown)
+  const isLivePreview = !vimMode && !isReadOnly && !isSourceMode;
+  useEffect(() => {
+    if (!isLivePreview) return;
+    const el = milkdownScrollRef.current;
+    if (!el) return;
+
+    let lastScrollTop = el.scrollTop;
+    const onScroll = () => {
+      lastScrollTop = el.scrollTop;
+      saveNoteViewport(noteId, { scrollTop: lastScrollTop });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+
+    let cancelRestore: (() => void) | null = null;
+    const { pendingScrollNoteId: pNoteId, pendingScrollLine: pLine } = useStore.getState();
+    const hasPendingJump = pNoteId === noteId && pLine != null;
+    const saved = !hasPendingJump ? getNoteViewport(noteId) : undefined;
+    if (saved && (saved.scrollTop > 0 || saved.cursorPos !== undefined)) {
+      cancelRestore = scheduleScrollRestore(el, {
+        targetScrollTop: saved.scrollTop,
+        isReady: () => Boolean(getActiveEditorView()),
+        onReady: () => {
+          const view = getActiveEditorView();
+          if (view && saved.cursorPos !== undefined) {
+            const clamped = Math.min(saved.cursorPos, view.state.doc.content.size);
+            try {
+              const tr = view.state.tr.setSelection(TextSelection.create(view.state.doc, clamped));
+              view.dispatch(tr);
+            } catch {
+              // Ignore invalid selection positions if document changed externally
+            }
+          }
+        },
+      });
+    }
+
+    return () => {
+      cancelRestore?.();
+      el.removeEventListener("scroll", onScroll);
+      const view = getActiveEditorView();
+      const scrollTop = el.scrollTop > 0 ? el.scrollTop : lastScrollTop;
+      saveNoteViewport(noteId, {
+        scrollTop,
+        cursorPos: view?.state.selection.from,
+      });
+    };
+  }, [noteId, isLivePreview]);
+
+  // Save & restore scroll position for Reading Mode
+  useEffect(() => {
+    if (!isReadOnly) return;
+    const el = readingContainerRef.current;
+    if (!el) return;
+
+    let lastScrollTop = el.scrollTop;
+    const onScroll = () => {
+      lastScrollTop = el.scrollTop;
+      saveNoteViewport(noteId, { scrollTop: lastScrollTop });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+
+    let cancelRestore: (() => void) | null = null;
+    const { pendingScrollNoteId: pNoteId, pendingScrollLine: pLine } = useStore.getState();
+    const hasPendingJump = pNoteId === noteId && pLine != null;
+    const saved = !hasPendingJump ? getNoteViewport(noteId) : undefined;
+    if (saved && saved.scrollTop > 0) {
+      cancelRestore = scheduleScrollRestore(el, {
+        targetScrollTop: saved.scrollTop,
+      });
+    } else if (!hasPendingJump) {
+      el.scrollTop = 0;
+    }
+
+    return () => {
+      cancelRestore?.();
+      el.removeEventListener("scroll", onScroll);
+      const scrollTop = el.scrollTop > 0 ? el.scrollTop : lastScrollTop;
+      saveNoteViewport(noteId, { scrollTop });
+    };
+  }, [noteId, isReadOnly]);
+
+  // Mark unresolved wikilinks for styling (debounced to avoid DOM thrashing on every keystroke)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const container = document.querySelector(".grimoire-editor-wrapper");
+      if (!container) return;
+      const titleSet = new Set(notes.map((n) => n.title.toLowerCase()));
+      const links = container.querySelectorAll(".grimoire-wikilink");
+      links.forEach((el) => {
+        const t = (el.getAttribute("data-target") ?? "").toLowerCase();
+        if (t && !titleSet.has(t)) {
+          el.setAttribute("data-unresolved", "true");
+        } else {
+          el.removeAttribute("data-unresolved");
+        }
+      });
+    }, 1000); // 1s debounce — wikilink resolution is cosmetic, doesn't need to be instant
+    return () => clearTimeout(timer);
+  }, [notes, content]);
+
+  const handleWikilinkClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const el = (e.target as HTMLElement).closest(".grimoire-wikilink") as HTMLElement | null;
+      if (!el) return;
+      const raw = el.getAttribute("data-raw-target") ?? el.getAttribute("data-target") ?? "";
+      const parsed = parseWikilinkTarget(raw);
+      const target = parsed.target;
+      if (!target) {
+        if (parsed.heading || parsed.blockId) {
+          const st = useStore.getState();
+          const live = st.noteContent.get(noteId) ?? content;
+          const resolved = parsed.blockId
+            ? resolveBlockById(live, parsed.blockId)
+            : parsed.heading
+              ? resolveHeadingSection(live, parsed.heading)
+              : null;
+          if (resolved?.line != null) {
+            useStore.setState({ pendingScrollLine: resolved.line, pendingScrollNoteId: noteId });
+          }
+        }
+        return;
+      }
+
+      const lower = target.toLowerCase();
+      const withMd = lower.endsWith(".md") ? lower : `${lower}.md`;
+      const note = notes.find(
+        (n) =>
+          n.title.toLowerCase() === lower ||
+          n.path.toLowerCase() === lower ||
+          n.path.toLowerCase() === withMd,
+      );
+
+      if (note) {
+        if (parsed.page && note.path.toLowerCase().endsWith(".pdf")) {
+          try {
+            sessionStorage.setItem(`grimoire:pdf-page:${note.id}`, String(parsed.page));
+          } catch {
+            // ignore storage errors
+          }
+          openNoteRespectingSetting(note.id);
+          return;
+        }
+        if (parsed.heading || parsed.blockId) {
+          const st = useStore.getState();
+          const jumpWithContent = (md: string) => {
+            const resolved = parsed.blockId
+              ? resolveBlockById(md, parsed.blockId)
+              : parsed.heading
+                ? resolveHeadingSection(md, parsed.heading)
+                : null;
+            st.navigateToNote(note.id, resolved?.line);
+          };
+          const live = st.noteContent.get(note.id) ?? note.content;
+          if (live) {
+            jumpWithContent(live);
+          } else {
+            void st.loadNoteContent(note.id).then(() => {
+              const loaded = useStore.getState().noteContent.get(note.id) ?? "";
+              jumpWithContent(loaded);
+            });
+          }
+          return;
+        }
+        openNoteRespectingSetting(note.id);
+      } else {
+        // Create new note from wikilink — write to disk immediately
+        const newId = target.replace(/[/\\?%*:|"<>]/g, "-") + ".md";
+        const content = `# ${target}\n\n`;
+        const now = Date.now();
+        const newNote: import("@/store").Note = {
+          id: newId,
+          title: target,
+          content,
+          path: newId,
+          wordCount: 0,
+          createdAt: now,
+          updatedAt: now,
+          tags: [],
+        };
+        if (vaultPath) {
+          import("@/lib/vault").then(({ writeNote }) =>
+            writeNote(vaultPath, newId, content).catch(console.error)
+          );
+        }
+        addNote(newNote);
+        openNoteRespectingSetting(newNote.id);
+      }
+    },
+    [notes, openNoteRespectingSetting, addNote, vaultPath, noteId, content]
+  );
+
+  const handleExternalLinkClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const el = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
+      if (!el) return;
+      const href = el.getAttribute("href");
+      if (!href || !href.startsWith("http")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      window.open(href, "_blank");
+    },
+    []
+  );
+
+  const handleLinkClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      handleWikilinkClick(e);
+      handleExternalLinkClick(e);
+    },
+    [handleWikilinkClick, handleExternalLinkClick]
+  );
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      // NOTE: do NOT preventDefault — that suppresses Electron's webContents
+      // "context-menu" event, which is the only source of spellcheck data.
+      // Electron has no built-in context menu, so nothing native appears anyway;
+      // spellcheck suggestions are merged in below via the IPC listener.
+      e.stopPropagation();
+      const el = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
+      const linkUrl = el?.getAttribute("href") || null;
+      setCtxMenu({ x: e.clientX, y: e.clientY, linkUrl, spell: null });
+    },
+    []
+  );
+
+  // Merge spellcheck suggestions (from the main process) into an open editor
+  // context menu. The right-click opens the menu synchronously; this IPC event
+  // arrives a tick later with the misspelled word + dictionary suggestions.
+  useEffect(() => {
+    const unsub = window.electronAPI?.on("editor:spellcheck-context", (...args: unknown[]) => {
+      const data = args[0] as SpellContext | undefined;
+      if (!data || !data.misspelledWord) return;
+      setCtxMenu((prev) => (prev ? { ...prev, spell: data } : prev));
+    });
+    return () => { unsub?.(); };
+  }, []);
+
+  useEffect(() => {
+    setCtxMenu(null);
+  }, [noteId]);
+
+  const closeCtxMenu = useCallback(() => {
+    setCtxMenu(null);
+  }, []);
+
+  // Vim mode: completely separate editor — keep as early return. Locked notes
+  // and Reading mode fall through to the read-only view below; Vim used to
+  // ignore both, so typing in a locked note was silently discarded (P1-10).
+  if (vimMode && !isReadOnly && !isSourceMode) {
+    return <React.Suspense fallback={null}><VimEditor key={`${noteId}:${externalVersion}`} noteId={noteId} content={content} onChange={onChange} /></React.Suspense>;
+  }
+
+  // Unified return: reading, source, and edit modes share a single MilkdownProvider
+  // so the Milkdown WYSIWYG editor stays mounted (display:none) while in reading/source
+  // mode, preserving its undo history and cursor position across mode switches.
+  const milkdownHidden = isReadOnly || isSourceMode;
+  return (
+    <MilkdownProvider>
+      <div style={{ position: "relative", height: "100%", display: "flex", flexDirection: "column", overflow: "hidden", overflowX: "clip" }}>
+
+        {/* ── Reading mode overlay ── */}
+        {isReadOnly && (
+          <>
+            {showFindBar && (
+              <FindBar
+                onClose={() => { setShowFindBar(false); setFindBarReplace(false); }}
+                mode="read"
+                readingContainerRef={readingContainerRef}
+                initialShowReplace={findBarReplace}
+              />
+            )}
+            <div
+              ref={readingContainerRef}
+              className="grimoire-reader-mode"
+              tabIndex={0}
+              style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)", height: "100%", outline: "none" }}
+              onClick={handleLinkClick}
+            >
+              <MarkdownPreview content={body} onWikilinkClick={openNoteRespectingSetting} />
+            </div>
+          </>
+        )}
+
+        {/* ── Source mode view ── */}
+        {isSourceMode && (
+          <div style={{ position: "relative", display: "flex", flexDirection: "column", flex: 1, height: "100%", overflow: "hidden", overflowX: "clip" }}>
+            {isLargeFile && (
+              <div style={{ position: "absolute", top: 4, right: 12, zIndex: 10, fontSize: 10, color: "var(--muted)", background: "var(--surface)", padding: "2px 8px", borderRadius: 4, border: "1px solid var(--overlay)" }}>
+                Large file ({(content.length / 1024 / 1024).toFixed(1)} MB) — source mode for performance
+              </div>
+            )}
+            {showFindBar && (
+              <FindBar
+                onClose={() => { setShowFindBar(false); setFindBarReplace(false); }}
+                mode="source"
+                content={content}
+                initialShowReplace={findBarReplace}
+              />
+            )}
+            <div style={{ display: "flex", flex: 1, overflow: "hidden", overflowX: "clip" }}>
+              <React.Suspense fallback={null}><SourceEditor key={`${noteId}:${externalVersion}`} noteId={noteId} content={content} onChange={onChange} /></React.Suspense>
+              {showPreview && (
+                <div style={{ flex: 1, minWidth: 0, position: "relative", display: "flex", flexDirection: "column", overflow: "hidden", borderLeft: "1px solid var(--overlay)" }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowPreview(false)}
+                    style={{ position: "absolute", top: 8, right: 12, zIndex: 10, background: "var(--surface0, var(--surface))", border: "1px solid var(--overlay)", borderRadius: "4px", padding: "4px", cursor: "pointer", color: "var(--subtext0, var(--muted))", display: "flex", alignItems: "center", justifyContent: "center" }}
+                    title="Close preview"
+                  >
+                    <X size={14} />
+                  </button>
+                  <div style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}>
+                    <MarkdownPreview content={body} onWikilinkClick={openNoteRespectingSetting} />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ── WYSIWYG edit mode — always mounted, hidden when not active ── */}
+        <div
+          ref={editorContainerRef}
+          style={{ position: "relative", display: milkdownHidden ? "none" : "flex", flexDirection: "column", height: "100%", overflow: "hidden", overflowX: "clip", flex: 1 }}
+        >
+          {!milkdownHidden && !contentReady && (
+            <div style={{ position: "absolute", inset: 0, zIndex: 5, display: "flex", alignItems: "center", justifyContent: "center", background: "var(--bg)", color: "var(--muted)", fontSize: 13 }}>
+              <div style={{ width: 16, height: 16, border: "2px solid var(--overlay)", borderTopColor: "var(--accent)", borderRadius: "50%", animation: "spin 0.8s linear infinite", marginRight: 8 }} />
+              Loading note...
+            </div>
+          )}
+          {!milkdownHidden && showFindBar && (
+            <FindBar
+              onClose={() => { setShowFindBar(false); setFindBarReplace(false); }}
+              initialShowReplace={findBarReplace}
+            />
+          )}
+          {!milkdownHidden && <AIFloatingToolbar containerRef={editorContainerRef} />}
+          <div
+            style={{ display: "flex", flex: 1, overflow: "hidden", overflowX: "clip" }}
+            onClick={handleLinkClick}
+            onContextMenu={handleContextMenu}
+          >
+            <div
+              ref={milkdownScrollRef}
+              style={{ flex: 1, minWidth: 0, overflowY: "auto", overflowX: "clip", background: "var(--bg)", borderRight: showPreview ? "1px solid var(--overlay)" : "none" }}
+            >
+              <MilkdownEditor
+                body={body}
+                noteId={noteId}
+                externalVersion={externalVersion}
+                contentReady={contentReady}
+                scrollContainerRef={milkdownScrollRef}
+                isHidden={milkdownHidden}
+                fmRef={fmRef}
+                onChangeRef={onChangeRef}
+                vaultPathRef={vaultPathRef}
+                notesRef={notesRef}
+                autocompleteEnabledRef={autocompleteEnabledRef}
+                calloutsEnabledRef={calloutsEnabledRef}
+                noteEmbedsEnabledRef={noteEmbedsEnabledRef}
+                spellCheckRef={spellCheckRef}
+                attachmentFolderRef={attachmentFolderRef}
+                mediaAutoplayRef={mediaAutoplayRef}
+                wikilinkFormatRef={wikilinkFormatRef}
+                noteFolderRef={noteFolderRef}
+              />
+            </div>
+            {showPreview && !milkdownHidden && (
+              <div style={{ flex: 1, minWidth: 0, position: "relative", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+                <button
+                  type="button"
+                  onClick={() => setShowPreview(false)}
+                  style={{ position: "absolute", top: 8, right: 12, zIndex: 10, background: "var(--surface0, var(--surface))", border: "1px solid var(--overlay)", borderRadius: "4px", padding: "4px", cursor: "pointer", color: "var(--subtext0, var(--muted))", display: "flex", alignItems: "center", justifyContent: "center" }}
+                  title="Close preview"
+                >
+                  <X size={14} />
+                </button>
+                <div style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}>
+                  <MarkdownPreview content={body} onWikilinkClick={openNoteRespectingSetting} />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {ctxMenu && (
+          <ContextMenu
+            x={ctxMenu.x}
+            y={ctxMenu.y}
+            items={(() => {
+              const spellItems = buildSpellSuggestionItems(ctxMenu.spell);
+              const baseItems = buildEditorContextMenuItems(
+                ctxMenu.linkUrl,
+                buildAISubmenu(aiPromptPresets, inlineAI),
+                vaultPathRef,
+                attachmentFolderRef
+              );
+              return spellItems.length
+                ? [...spellItems, { separator: true, label: "" }, ...baseItems]
+                : baseItems;
+            })()}
+            onClose={closeCtxMenu}
+          />
+        )}
+      </div>
+    </MilkdownProvider>
+  );
+}

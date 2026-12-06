@@ -1,0 +1,39 @@
+node_modules/
+dist/
+release/
+src-rust/target/
+grimoire_rust.node
+android/.gradle/
+android/app/build/
+android/build/
+android/capacitor-cordova-android-plugins/build/
+android/app/src/main/jniLibs/
+android/grimoire-release.keystore
+electron-dist/
+.env
+*.local
+.remember/
+.claude/
+.opencode/
+.sisyphus/
+CLAUDE.md
+MANUALTESTING.md
+VERIFICATION_LEDGER.md
+verification-ledger.md
+
+# Build artifacts
+pkg/
+src/.cargo/
+*.pkg.tar.zst
+REGRESSION_AUDIT.md
+
+# Release binaries: attach these to GitHub releases, never commit them
+# (GitHub rejects files over 100 MB).
+*.AppImage
+*.deb
+*.apk
+*.aab
+*.exe
+*.dmg
+.playwright-mcp/
+test-results/

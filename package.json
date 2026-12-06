@@ -1,0 +1,210 @@
+{
+  "name": "grimoire",
+  "version": "1.2.3",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "description": "Grimoire — knowledge base with Milkdown editor",
+  "author": "loudmumble <dev@loudmumble.com>",
+  "homepage": "https://github.com/loudmumble/grimoire",
+  "repository": "https://github.com/loudmumble/grimoire",
+  "main": "electron-dist/main.js",
+  "scripts": {
+    "dev": "vite",
+    "dev:electron": "npm run build:electron && concurrently \"vite\" \"wait-on http://localhost:1420 && VITE_DEV_SERVER_URL=http://localhost:1420 electron .\"",
+    "build": "tsc && vite build",
+    "build:electron": "tsc -p tsconfig.electron.json && echo '{\"type\":\"commonjs\"}' > electron-dist/package.json",
+    "build:rust": "node scripts/build-rust.mjs",
+    "build:all": "npm run build && npm run build:rust && npm run build:electron",
+    "start": "npm run build:all && electron .",
+    "package": "npm run build:all && npx electron-builder --linux",
+    "package:linux": "npm run build:all && npx electron-builder --linux",
+    "package:mac": "npm run build:all && npx electron-builder --mac",
+    "package:win": "npm run build:all && npx electron-builder --win",
+    "postinstall": "npx electron-builder install-app-deps",
+    "lint": "eslint . --report-unused-disable-directives --max-warnings 0",
+    "test": "vitest run",
+    "test:perf": "cross-env PERF_EVAL=1 vitest run src/lib/__tests__/perfEval.test.ts --maxWorkers=1",
+    "test:e2e": "node e2e/smoke.mjs && node e2e/window-close-dataloss-repro.mjs && node e2e/vault-search-repro.mjs",
+    "cap:sync": "npx cap sync android",
+    "cap:build": "npm run build && npx cap sync android",
+    "cap:open": "npx cap open android",
+    "cap:run": "npx cap run android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.3.0",
+    "@capacitor/app": "^8.1.0",
+    "@capacitor/cli": "^8.3.0",
+    "@capacitor/core": "^8.3.0",
+    "@capacitor/dialog": "^8.0.1",
+    "@capacitor/filesystem": "^8.1.2",
+    "@capacitor/haptics": "^8.0.2",
+    "@capacitor/keyboard": "^8.0.3",
+    "@capacitor/share": "^8.0.1",
+    "@capacitor/status-bar": "^8.0.2",
+    "@codemirror/autocomplete": "^6.18.3",
+    "@codemirror/commands": "^6.7.1",
+    "@codemirror/lang-markdown": "^6.3.2",
+    "@codemirror/language": "^6.10.8",
+    "@codemirror/language-data": "^6.5.1",
+    "@codemirror/search": "^6.5.8",
+    "@codemirror/state": "^6.4.1",
+    "@codemirror/view": "^6.35.3",
+    "@excalidraw/excalidraw": "^0.17.0",
+    "@lezer/highlight": "^1.2.1",
+    "@milkdown/core": "^7.19.1",
+    "@milkdown/plugin-clipboard": "^7.19.1",
+    "@milkdown/plugin-history": "^7.19.1",
+    "@milkdown/plugin-listener": "^7.19.1",
+    "@milkdown/plugin-trailing": "^7.19.1",
+    "@milkdown/preset-commonmark": "^7.19.1",
+    "@milkdown/preset-gfm": "^7.19.1",
+    "@milkdown/prose": "^7.19.1",
+    "@milkdown/react": "^7.19.1",
+    "@milkdown/utils": "^7.19.1",
+    "@replit/codemirror-vim": "^6.3.0",
+    "better-sqlite3": "^13.0.3",
+    "chokidar": "^5.0.0",
+    "dompurify": "^3.3.3",
+    "fast-glob": "^3.3.3",
+    "highlight.js": "^11.11.1",
+    "imapflow": "^2.12.2",
+    "isomorphic-git": "^1.44.19",
+    "katex": "^0.16.42",
+    "lucide-react": "^0.577.0",
+    "mailparser": "^3.15.2",
+    "marked": "^15.0.12",
+    "mermaid": "^11.13.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.0.3",
+    "@eslint/js": "^9.39.4",
+    "@playwright/test": "^1.60.0",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/dompurify": "^3.0.5",
+    "@types/mailparser": "^3.9.0",
+    "@types/marked": "^5.0.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@typescript-eslint/eslint-plugin": "^8.60.0",
+    "@typescript-eslint/parser": "^8.60.0",
+    "@vitejs/plugin-react": "^5.1.1",
+    "concurrently": "^9.1.2",
+    "cross-env": "^10.1.0",
+    "electron": "^45.0.0",
+    "electron-builder": "^26.8.1",
+    "eslint": "^9.39.4",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "playwright": "^1.60.0",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.60.0",
+    "vite": "^6.4.1",
+    "vitest": "^5.1.1",
+    "wait-on": "^8.0.3"
+  },
+  "build": {
+    "appId": "com.loudmumble.grimoire",
+    "productName": "Grimoire",
+    "protocols": [
+      {
+        "name": "Grimoire",
+        "schemes": [
+          "grimoire"
+        ]
+      }
+    ],
+    "directories": {
+      "app": ".",
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron-dist/**/*"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Office",
+      "maintainer": "loudmumble <dev@loudmumble.com>"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSDocumentsFolderUsageDescription": "Grimoire needs access to your Documents folder to store vaults.",
+        "NSDownloadsFolderUsageDescription": "Grimoire needs access to your Downloads folder to import files."
+      }
+    },
+    "dmg": {
+      "contents": [
+        {
+          "x": 130,
+          "y": 220
+        },
+        {
+          "x": 410,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "Grimoire-Portable-${version}.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "loudmumble",
+      "repo": "grimoire"
+    }
+  }
+}

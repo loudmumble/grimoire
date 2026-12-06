@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Grimoire
+Comment=Local-first markdown knowledge base
+Exec=grimoire %F
+Icon=grimoire
+Terminal=false
+Type=Application
+Categories=Office;TextEditor;Development;
+Keywords=notes;markdown;knowledge;base;editor;wiki;
+StartupWMClass=grimoire
+MimeType=text/markdown;
