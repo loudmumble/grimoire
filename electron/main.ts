@@ -285,7 +285,7 @@ app.whenReady().then(() => {
   const sandboxFrames = new Map<string, string>();
   const MAX_SANDBOX_FRAMES = 100;
   const SANDBOX_FRAME_CSP =
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https: http:; font-src data: https:; connect-src 'none'; form-action 'none'; base-uri 'none';";
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';";
 
   ipcMain.handle("html-sandbox:register", (_event, args: { id: string; html: string }) => {
     if (!args || typeof args.id !== "string" || typeof args.html !== "string") return false;

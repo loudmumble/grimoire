@@ -893,6 +893,7 @@ function App() {
 </html>
 `;
     void invoke("write_file", { vault: vp, path: name, content: initial }).then(() => {
+      if (useStore.getState().vaultPath !== vp) return;
       const now = Date.now();
       useStore.getState().addNote({
         id: name,

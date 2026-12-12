@@ -60,7 +60,7 @@ export function readCurrentThemeVars(): Record<string, string> {
 }
 
 const SANDBOX_CSP =
-  "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob: https: http:; font-src data: https:; connect-src 'none'; form-action 'none'; base-uri 'none';";
+  "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';";
 
 export interface BuildSandboxOptions {
   frameId: string;
@@ -71,13 +71,24 @@ export interface BuildSandboxOptions {
 }
 
 const INLINE_SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+const INLINE_HANDLER_TAG_RE = /<([a-zA-Z][a-zA-Z0-9:-]*)(\s[^>]*?)(\/?)>/g;
+const INLINE_HANDLER_ATTR_RE = /\s+(on[a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 
-function externalizeInlineScripts(
+function decodeHtmlAttr(s: string): string {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function externalizeInlineScriptsAndHandlers(
   html: string,
   createScriptUrl: (code: string) => string,
-): string {
-  return html.replace(INLINE_SCRIPT_RE, (full, attrs: string, code: string) => {
-    // Preserve external script tags (though CSP blocks remote hosts) and non-JS data scripts
+): { html: string; handlerScriptTag: string } {
+  // 1. Replace <script> bodies with blob: URLs first so we don't scan JS strings for HTML tags
+  let processed = html.replace(INLINE_SCRIPT_RE, (full, attrs: string, code: string) => {
     if (/\bsrc\s*=/i.test(attrs)) return full;
     const typeMatch = attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i);
     if (typeMatch) {
@@ -90,6 +101,54 @@ function externalizeInlineScripts(
     const url = createScriptUrl(code);
     return `<script${attrs} src="${url}"></script>`;
   });
+
+  // 2. Protect <style> blocks from attribute scanning, then extract inline on* event handlers
+  const styleBlocks: string[] = [];
+  processed = processed.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, (m) => {
+    styleBlocks.push(m);
+    return `<!--__GRIMOIRE_STYLE_${styleBlocks.length - 1}__-->`;
+  });
+
+  const bindings: Array<{ attr: string; event: string; code: string }> = [];
+  let handlerIdx = 0;
+
+  processed = processed.replace(INLINE_HANDLER_TAG_RE, (full, tagName: string, attrs: string, selfClose: string) => {
+    if (!/\bon[a-z]+\s*=/i.test(attrs)) return full;
+    let elemAttr: string | null = null;
+    const cleanedAttrs = attrs.replace(INLINE_HANDLER_ATTR_RE, (_m, evAttr: string, dq: string | undefined, sq: string | undefined) => {
+      const rawCode = decodeHtmlAttr(dq ?? sq ?? "").trim();
+      if (!rawCode) return "";
+      if (!elemAttr) {
+        elemAttr = `data-grimoire-ev-${++handlerIdx}`;
+      }
+      bindings.push({
+        attr: elemAttr,
+        event: evAttr.slice(2).toLowerCase(),
+        code: rawCode,
+      });
+      return "";
+    });
+    if (!elemAttr) return full;
+    return `<${tagName}${cleanedAttrs} ${elemAttr}="1"${selfClose}>`;
+  });
+
+  // Restore <style> blocks
+  processed = processed.replace(/<!--__GRIMOIRE_STYLE_(\d+)__-->/g, (_m, idx) => styleBlocks[Number(idx)] ?? "");
+
+  if (bindings.length === 0) {
+    return { html: processed, handlerScriptTag: "" };
+  }
+
+  const binderLines = bindings.map((b) => {
+    const sel = JSON.stringify(`[${b.attr}="1"]`);
+    const ev = JSON.stringify(b.event);
+    return `document.querySelectorAll(${sel}).forEach(function(el){el.addEventListener(${ev},function(event){var res=(function(event){\n${b.code}\n}).call(el,event);if(res===false)event.preventDefault();});});`;
+  });
+  const binderUrl = createScriptUrl(`(function(){\n${binderLines.join("\n")}\n})();`);
+  return {
+    html: processed,
+    handlerScriptTag: `<script data-grimoire-sandbox-handlers src="${binderUrl}"></script>`,
+  };
 }
 
 export function buildSandboxedHtmlDocument(
@@ -101,22 +160,30 @@ export function buildSandboxedHtmlDocument(
     .map(([k, v]) => `  ${k}: ${v};`)
     .join("\n");
 
+  const autoResize = opts.autoResize !== false;
   const baseStyle = `<style data-grimoire-sandbox-base>
 :root {
 ${varDecls}
   color-scheme: dark light;
 }
 *, *::before, *::after { box-sizing: border-box; }
-html, body {
+html {
   margin: 0;
   padding: 0;
+  background: transparent;
+  ${autoResize ? "height: auto;" : "height: 100%;"}
+}
+body {
+  margin: 0;
+  padding: 12px;
   background: transparent;
   color: var(--text, #cdd6f4);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   font-size: 14px;
   line-height: 1.5;
+  overflow-x: auto;
+  ${autoResize ? "height: fit-content; min-height: 0;" : "min-height: 100%;"}
 }
-body { padding: 12px; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { border: 1px solid var(--overlay, #45475a); padding: 6px 10px; text-align: left; }
 th { background: var(--surface, #313244); font-weight: 600; }
@@ -125,38 +192,52 @@ svg, canvas, img { max-width: 100%; }
 
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}" />`;
   const safeFrameId = JSON.stringify(opts.frameId);
+  // Measure intrinsic body height (independent of iframe viewport height) and
+  // only post when the rounded height actually changes — prevents feedback loops
+  // and allows shrinking when content is removed.
   const resizeCode = `(function () {
   var id = ${safeFrameId};
-  function sendHeight() {
+  var lastHeight = -1;
+  function measureIntrinsicHeight() {
     var body = document.body;
-    var html = document.documentElement;
-    if (!body || !html) return;
-    var h = Math.max(body.scrollHeight, body.offsetHeight, html.scrollHeight);
+    if (!body) return 0;
+    var rect = body.getBoundingClientRect();
+    var h = Math.ceil(rect.height);
+    if (body.scrollHeight > h && body.scrollHeight !== window.innerHeight) {
+      h = Math.ceil(body.scrollHeight);
+    }
+    return h;
+  }
+  function sendHeight() {
+    var h = measureIntrinsicHeight();
+    if (!h || h === lastHeight) return;
+    lastHeight = h;
     try {
       window.parent.postMessage({ type: "grimoire-html-resize", frameId: id, height: h }, "*");
     } catch (e) {}
   }
   window.addEventListener("load", sendHeight);
-  window.addEventListener("resize", sendHeight);
-  if (typeof ResizeObserver !== "undefined") {
-    var ro = new ResizeObserver(sendHeight);
-    if (document.documentElement) ro.observe(document.documentElement);
-    if (document.body) ro.observe(document.body);
+  if (typeof ResizeObserver !== "undefined" && document.body) {
+    new ResizeObserver(sendHeight).observe(document.body);
+  }
+  if (typeof MutationObserver !== "undefined" && document.body) {
+    new MutationObserver(sendHeight).observe(document.body, { childList: true, subtree: true, attributes: true });
   }
   setTimeout(sendHeight, 0);
   setTimeout(sendHeight, 120);
 })();`;
 
-  const resizeScript =
-    opts.autoResize !== false
-      ? opts.createScriptUrl
-        ? `<script data-grimoire-sandbox-resize src="${opts.createScriptUrl(resizeCode)}"></script>`
-        : `<script data-grimoire-sandbox-resize>\n${resizeCode}\n</script>`
-      : "";
+  const resizeScript = autoResize
+    ? opts.createScriptUrl
+      ? `<script data-grimoire-sandbox-resize src="${opts.createScriptUrl(resizeCode)}"></script>`
+      : `<script data-grimoire-sandbox-resize>\n${resizeCode}\n</script>`
+    : "";
 
-  const processedHtml = opts.createScriptUrl
-    ? externalizeInlineScripts(rawHtml, opts.createScriptUrl)
-    : rawHtml;
+  const { html: processedHtml, handlerScriptTag } = opts.createScriptUrl
+    ? externalizeInlineScriptsAndHandlers(rawHtml, opts.createScriptUrl)
+    : { html: rawHtml, handlerScriptTag: "" };
+
+  const injectedBodyScripts = [handlerScriptTag, resizeScript].filter(Boolean).join("\n");
 
   const trimmed = processedHtml.trim();
   const isFullDoc = /^<!doctype\s+html/i.test(trimmed) || /<html[\s>]/i.test(trimmed);
@@ -170,11 +251,11 @@ svg, canvas, img { max-width: 100%; }
     } else {
       doc = `${cspMeta}\n${baseStyle}\n${doc}`;
     }
-    if (resizeScript) {
+    if (injectedBodyScripts) {
       if (/<\/body>/i.test(doc)) {
-        doc = doc.replace(/<\/body>/i, `${resizeScript}\n</body>`);
+        doc = doc.replace(/<\/body>/i, `${injectedBodyScripts}\n</body>`);
       } else {
-        doc = `${doc}\n${resizeScript}`;
+        doc = `${doc}\n${injectedBodyScripts}`;
       }
     }
     return doc;
@@ -189,7 +270,7 @@ ${baseStyle}
 </head>
 <body>
 ${processedHtml}
-${resizeScript}
+${injectedBodyScripts}
 </body>
 </html>`;
 }
@@ -238,6 +319,7 @@ export function createSandboxedHtmlIframe(
   const electronInvoke = getElectronInvoke();
   let currentBlobUrls: string[] = [];
   let version = 0;
+  let lastAppliedHeight = -1;
   let destroyed = false;
 
   const onMessage = (e: MessageEvent) => {
@@ -247,7 +329,9 @@ export function createSandboxedHtmlIframe(
     if (!data || data.type !== "grimoire-html-resize" || data.frameId !== frameId) return;
     const h = Number(data.height);
     if (!Number.isFinite(h) || h <= 0) return;
-    const clamped = Math.min(maxHeight, Math.max(minHeight, Math.ceil(h) + 2));
+    const clamped = Math.min(maxHeight, Math.max(minHeight, Math.ceil(h)));
+    if (clamped === lastAppliedHeight) return;
+    lastAppliedHeight = clamped;
     iframe.style.height = `${clamped}px`;
   };
 
@@ -258,6 +342,7 @@ export function createSandboxedHtmlIframe(
   function loadHtml(rawHtml: string): void {
     if (destroyed) return;
     const myVer = ++version;
+    lastAppliedHeight = -1;
 
     if (electronInvoke) {
       const doc = buildSandboxedHtmlDocument(rawHtml, { frameId, autoResize });

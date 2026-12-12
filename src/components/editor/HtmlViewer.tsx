@@ -14,6 +14,7 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   const vaultPath = useStore((s) => s.vaultPath);
   const notes = useStore((s) => s.notes);
   const theme = useStore((s) => s.theme);
+  const isReadOnly = useStore((s) => s.readOnlyNoteIds.includes(noteId));
   const externalVersion = useStore((s) => s.externalVersions[noteId] ?? 0);
   const note = notes.find((n) => n.id === noteId);
   const notePath = note?.path ?? null;
@@ -30,6 +31,7 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   const iframeHandleRef = useRef<SandboxedIframeHandle | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const writeChainRef = useRef<Promise<void>>(Promise.resolve());
   const latestSourceRef = useRef("");
   const revisionRef = useRef(0);
   const savedRevisionRef = useRef(0);
@@ -42,13 +44,15 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
       const raw = await invoke<string>("read_file", { vault: vaultPath, path: notePath });
       latestSourceRef.current = raw;
       setSource(raw);
+      useStore.getState().forceSetNoteContent(noteId, raw);
+      useStore.getState().markSaved(noteId);
       setLoadState("ready");
       setHasUnsaved(false);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
       setLoadState("error");
     }
-  }, [vaultPath, notePath]);
+  }, [vaultPath, notePath, noteId]);
 
   useEffect(() => {
     void loadHtml();
@@ -66,21 +70,26 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
 
   const flushSave = useCallback(
     async (text: string, targetRev: number) => {
-      if (!vaultPath || !notePath) return;
-      try {
-        await invoke("write_file", { vault: vaultPath, path: notePath, content: text });
-        if (targetRev > savedRevisionRef.current) {
-          savedRevisionRef.current = targetRev;
+      if (!vaultPath || !notePath || useStore.getState().readOnlyNoteIds.includes(noteId)) return;
+      const write = writeChainRef.current.then(async () => {
+        try {
+          await invoke("write_file", { vault: vaultPath, path: notePath, content: text });
+          if (targetRev > savedRevisionRef.current) {
+            savedRevisionRef.current = targetRev;
+          }
+          if (savedRevisionRef.current >= revisionRef.current) {
+            setHasUnsaved(false);
+            useStore.getState().markSaved(noteId);
+          }
+          setSaveError(null);
+        } catch (err) {
+          setSaveError(err instanceof Error ? err.message : String(err));
         }
-        if (savedRevisionRef.current >= revisionRef.current) {
-          setHasUnsaved(false);
-        }
-        setSaveError(null);
-      } catch (err) {
-        setSaveError(err instanceof Error ? err.message : String(err));
-      }
+      });
+      writeChainRef.current = write;
+      await write;
     },
-    [vaultPath, notePath],
+    [vaultPath, notePath, noteId],
   );
 
   const scheduleSave = useCallback(
@@ -88,20 +97,23 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
       latestSourceRef.current = nextText;
       const rev = ++revisionRef.current;
       setHasUnsaved(true);
+      useStore.getState().forceSetNoteContent(noteId, nextText);
+      useStore.getState().markUnsaved(noteId);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null;
         void flushSave(nextText, rev);
       }, 600);
     },
-    [flushSave],
+    [flushSave, noteId],
   );
 
-  // Flush pending edits on unmount
+  // Flush pending edits on unmount through the same serialized write chain
   useEffect(() => {
     const revRef = revisionRef;
     const savedRef = savedRevisionRef;
     const srcRef = latestSourceRef;
+    const chainRef = writeChainRef;
     return () => {
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
@@ -111,15 +123,28 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
         clearTimeout(previewTimerRef.current);
         previewTimerRef.current = null;
       }
-      if (savedRef.current < revRef.current && vaultPath && notePath) {
-        void invoke("write_file", {
-          vault: vaultPath,
-          path: notePath,
-          content: srcRef.current,
-        }).catch(() => { /* best-effort */ });
+      if (
+        savedRef.current < revRef.current &&
+        vaultPath &&
+        notePath &&
+        !useStore.getState().readOnlyNoteIds.includes(noteId)
+      ) {
+        const finalText = srcRef.current;
+        const finalRev = revRef.current;
+        chainRef.current = chainRef.current.then(async () => {
+          try {
+            await invoke("write_file", {
+              vault: vaultPath,
+              path: notePath,
+              content: finalText,
+            });
+            if (finalRev > savedRef.current) savedRef.current = finalRev;
+            useStore.getState().markSaved(noteId);
+          } catch { /* best-effort */ }
+        });
       }
     };
-  }, [vaultPath, notePath]);
+  }, [vaultPath, notePath, noteId]);
 
   // Mount & update sandboxed iframe when preview is visible
   const showPreview = mode === "preview" || mode === "split";
@@ -158,12 +183,14 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   }, []);
 
   const handleChange = (nextText: string) => {
+    if (isReadOnly) return;
     setSource(nextText);
     scheduleSave(nextText);
     updatePreviewDebounced(nextText);
   };
 
   const handleManualSave = () => {
+    if (isReadOnly) return;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -176,6 +203,7 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isReadOnly) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
       handleManualSave();
@@ -262,7 +290,7 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span style={{ fontSize: 11, color: saveError ? "var(--red)" : "var(--muted)" }}>
-            {saveError ? `Save failed: ${saveError}` : hasUnsaved ? "Unsaved changes" : "Sandboxed HTML"}
+            {isReadOnly ? "Read-only" : saveError ? `Save failed: ${saveError}` : hasUnsaved ? "Unsaved changes" : "Sandboxed HTML"}
           </span>
           {showPreview && (
             <button
@@ -278,20 +306,22 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
               <RefreshCw size={12} />
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleManualSave}
-            title="Save (Ctrl+S)"
-            style={{
-              display: "inline-flex", alignItems: "center", gap: 4,
-              padding: "3px 8px", borderRadius: 4, border: "1px solid var(--overlay)",
-              background: hasUnsaved ? "var(--accent)" : "transparent",
-              color: hasUnsaved ? "var(--bg)" : "var(--muted)",
-              fontSize: 11, fontWeight: 500, cursor: "pointer",
-            }}
-          >
-            <Save size={12} /> Save
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={handleManualSave}
+              title="Save (Ctrl+S)"
+              style={{
+                display: "inline-flex", alignItems: "center", gap: 4,
+                padding: "3px 8px", borderRadius: 4, border: "1px solid var(--overlay)",
+                background: hasUnsaved ? "var(--accent)" : "transparent",
+                color: hasUnsaved ? "var(--bg)" : "var(--muted)",
+                fontSize: 11, fontWeight: 500, cursor: "pointer",
+              }}
+            >
+              <Save size={12} /> Save
+            </button>
+          )}
         </div>
       </div>
 
@@ -300,6 +330,7 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
         {(mode === "source" || mode === "split") && (
           <textarea
             value={source}
+            readOnly={isReadOnly}
             onChange={(e) => handleChange(e.target.value)}
             onKeyDown={handleKeyDown}
             spellCheck={false}

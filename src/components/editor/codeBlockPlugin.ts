@@ -298,6 +298,7 @@ export const editableCodeBlockPlugin = $prose(() =>
           }
 
           async function renderPreviewNow() {
+            const token = ++previewToken;
             const lang = (langInput.value || "").trim().toLowerCase();
             const code = currentText.trim();
             const isHtml = isHtmlFenceLanguage(lang);
@@ -331,7 +332,6 @@ export const editableCodeBlockPlugin = $prose(() =>
               previewHost.style.display = "none";
               return;
             }
-            const token = ++previewToken;
             try {
               if (lang === "latex") {
                 const k = await getKatex();

@@ -33,30 +33,42 @@ describe("buildSandboxedHtmlDocument", () => {
     expect(doc).toContain("<!DOCTYPE html>");
     expect(doc).toContain('http-equiv="Content-Security-Policy"');
     expect(doc).toContain("connect-src 'none'");
+    expect(doc).toContain("img-src data: blob:;");
+    expect(doc).toContain("font-src data:;");
+    expect(doc).not.toContain("https:");
+    expect(doc).not.toContain("http:");
     expect(doc).toContain("script-src 'unsafe-inline' blob:");
     expect(doc).toContain("--text: #cdd6f4;");
     expect(doc).toContain("--surface: #313244;");
     expect(doc).toContain("<table><tr><th>A</th></tr><tr><td>1</td></tr></table>");
     expect(doc).toContain('"frame-123"');
     expect(doc).toContain("grimoire-html-resize");
+    expect(doc).not.toContain("html.scrollHeight");
   });
 
-  it("externalizes inline scripts to blob URLs when createScriptUrl is provided", () => {
+  it("externalizes inline scripts and inline event handlers to blob URLs when createScriptUrl is provided", () => {
     const scripts: string[] = [];
-    const doc = buildSandboxedHtmlDocument('<div id="x"></div><script>window.ok = 1;</script>', {
-      frameId: "frame-blob",
-      themeVars: {},
-      createScriptUrl: (code) => {
-        scripts.push(code);
-        return `blob:mock-${scripts.length}`;
+    const doc = buildSandboxedHtmlDocument(
+      '<button onclick="this.textContent=\'Done\'">Run</button><script>window.ok = 1;</script>',
+      {
+        frameId: "frame-blob",
+        themeVars: {},
+        createScriptUrl: (code) => {
+          scripts.push(code);
+          return `blob:mock-${scripts.length}`;
+        },
       },
-    });
+    );
 
-    expect(scripts.length).toBe(2); // user script + resize script
-    expect(scripts[0]).toContain("grimoire-html-resize");
-    expect(scripts[1]).toContain("window.ok = 1;");
+    expect(scripts.length).toBe(3); // resize script + user <script> + inline handler binder
+    expect(scripts.some((s) => s.includes("grimoire-html-resize"))).toBe(true);
+    expect(scripts.some((s) => s.includes("window.ok = 1;"))).toBe(true);
+    expect(scripts.some((s) => s.includes("addEventListener") && s.includes("this.textContent='Done'"))).toBe(true);
+    expect(doc).not.toContain("onclick=");
+    expect(doc).toContain("data-grimoire-ev-1=");
     expect(doc).toContain('src="blob:mock-1"');
     expect(doc).toContain('src="blob:mock-2"');
+    expect(doc).toContain('src="blob:mock-3"');
   });
 
   it("injects CSP, theme base style, and resize script into full HTML documents", () => {

@@ -24,12 +24,14 @@ function extractEmbedTarget(content: string, frag: string): { text: string; line
 function findNoteByRef(notes: Note[], target: string): Note | undefined {
   const lower = target.toLowerCase();
   const withMd = lower.endsWith(".md") ? lower : `${lower}.md`;
-  return notes.find(
-    (n) =>
-      n.title.toLowerCase() === lower ||
-      n.path.toLowerCase() === lower ||
-      n.path.toLowerCase() === withMd ||
-      n.path.toLowerCase().endsWith("/" + lower),
+  return (
+    notes.find(
+      (n) =>
+        n.path.toLowerCase() === lower ||
+        n.path.toLowerCase() === withMd ||
+        n.title.toLowerCase() === lower,
+    ) ??
+    notes.find((n) => n.path.toLowerCase().endsWith("/" + lower))
   );
 }
 

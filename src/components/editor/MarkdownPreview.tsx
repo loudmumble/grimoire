@@ -490,7 +490,16 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
     const container = containerRef.current;
     if (!container) return;
     let cancelled = false;
-    const handles: SandboxedIframeHandle[] = [];
+    const activeHandles = new Set<SandboxedIframeHandle>();
+    const cleanups: Array<() => void> = [];
+
+    const resolveHtmlNote = (filename: string) => {
+      const lower = filename.toLowerCase();
+      return (
+        notes.find((n) => n.path.toLowerCase() === lower) ??
+        notes.find((n) => n.path.toLowerCase().endsWith("/" + lower))
+      );
+    };
 
     // 1. Fenced ```html / ```html-preview / ```html-render blocks
     const pres = container.querySelectorAll<HTMLElement>("pre[data-language]");
@@ -537,13 +546,33 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
       bar.appendChild(toggleBtn);
 
       const previewBox = document.createElement("div");
-      const handle = createSandboxedHtmlIframe(rawCode, {
-        minHeight: 60,
-        maxHeight: 1200,
-        title: "Sandboxed HTML block preview",
-      });
-      handles.push(handle);
-      previewBox.appendChild(handle.iframe);
+      let currentHandle: SandboxedIframeHandle | null = null;
+      const mountPreview = () => {
+        if (currentHandle) return;
+        const h = createSandboxedHtmlIframe(rawCode, {
+          minHeight: 60,
+          maxHeight: 1200,
+          title: "Sandboxed HTML block preview",
+        });
+        currentHandle = h;
+        activeHandles.add(h);
+        previewBox.innerHTML = "";
+        previewBox.appendChild(h.iframe);
+      };
+      const unmountPreview = () => {
+        if (!currentHandle) return;
+        currentHandle.destroy();
+        activeHandles.delete(currentHandle);
+        currentHandle = null;
+        previewBox.innerHTML = "";
+      };
+
+      mountPreview();
+
+      const prevDisplay = pre.style.display;
+      const prevMargin = pre.style.margin;
+      const prevRadius = pre.style.borderRadius;
+      const prevBorder = pre.style.border;
 
       pre.parentNode?.insertBefore(wrap, pre);
       wrap.appendChild(bar);
@@ -558,9 +587,30 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
       toggleBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         showingPreview = !showingPreview;
-        previewBox.style.display = showingPreview ? "block" : "none";
-        pre.style.display = showingPreview ? "none" : "block";
-        toggleBtn.textContent = showingPreview ? "Source" : "Preview";
+        if (showingPreview) {
+          mountPreview();
+          previewBox.style.display = "block";
+          pre.style.display = "none";
+          toggleBtn.textContent = "Source";
+        } else {
+          unmountPreview();
+          previewBox.style.display = "none";
+          pre.style.display = "block";
+          toggleBtn.textContent = "Preview";
+        }
+      });
+
+      cleanups.push(() => {
+        unmountPreview();
+        delete pre.dataset.htmlRendered;
+        pre.style.display = prevDisplay;
+        pre.style.margin = prevMargin;
+        pre.style.borderRadius = prevRadius;
+        pre.style.border = prevBorder;
+        if (wrap.parentNode) {
+          wrap.parentNode.insertBefore(pre, wrap);
+          wrap.remove();
+        }
       });
     }
 
@@ -570,11 +620,7 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
       for (const host of embedHosts) {
         const filename = host.dataset.htmlFile ?? "";
         if (!filename) continue;
-        const lower = filename.toLowerCase();
-        const match = notes.find((n) => {
-          const p = n.path.toLowerCase();
-          return p === lower || p.endsWith("/" + lower);
-        });
+        const match = resolveHtmlNote(filename);
         const targetPath = match ? match.path : filename;
         void invoke<string>("read_file", { vault: vaultPath, path: targetPath })
           .then((htmlText) => {
@@ -586,7 +632,7 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
               maxHeight: 1200,
               title: filename,
             });
-            handles.push(handle);
+            activeHandles.add(handle);
             host.appendChild(handle.iframe);
           })
           .catch(() => {
@@ -599,7 +645,9 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
 
     return () => {
       cancelled = true;
-      for (const h of handles) h.destroy();
+      for (const fn of cleanups) fn();
+      for (const h of activeHandles) h.destroy();
+      activeHandles.clear();
     };
   }, [htmlParts, theme, vaultPath, notes]);
 
@@ -631,10 +679,9 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
         const filename = htmlOpenBtn.getAttribute("data-html-open") ?? "";
         if (filename) {
           const lower = filename.toLowerCase();
-          const match = notes.find((n) => {
-            const p = n.path.toLowerCase();
-            return p === lower || p.endsWith("/" + lower);
-          });
+          const match =
+            notes.find((n) => n.path.toLowerCase() === lower) ??
+            notes.find((n) => n.path.toLowerCase().endsWith("/" + lower));
           useStore.getState().openNoteRespectingSetting(match ? match.id : filename);
         }
         return;
