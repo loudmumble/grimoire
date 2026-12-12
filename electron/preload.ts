@@ -60,6 +60,8 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "window:cancel-close",
   "window:open-note",
   "window:new",
+  "html-sandbox:register",
+  "html-sandbox:unregister",
   "show_in_explorer",
   "open_in_default_app",
   "watcher:start",

@@ -4,8 +4,11 @@ import { Decoration, DecorationSet } from "@milkdown/prose/view";
 import type { Node } from "@milkdown/prose/model";
 import { useStore, type Note } from "@/store";
 import { resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
+import { isHtmlFile } from "@/lib/fileTypes";
+import { createSandboxedHtmlIframe } from "@/lib/htmlSandbox";
+import { invoke } from "@/lib/bridge";
 
-const NOTE_EMBED_RE = /!\[\[([^\]#\n]+)(?:#([^\]\n]*))?\]\]/g;
+const NOTE_EMBED_RE = /!\[\[([^\]\n]+)\]\]/g;
 const MEDIA_EXT_RE = /\.(png|jpe?g|gif|svg|webp|bmp|ico|avif|tiff?|mp4|mkv|avi|mov|webm|flv|mp3|wav|ogg|flac|aac|m4a|wma|pdf|excalidraw|canvas)$/i;
 const NOTE_EMBED_KEY = new PluginKey<{ decos: DecorationSet; enabled: boolean }>("grimoire-note-embeds");
 
@@ -20,12 +23,21 @@ function extractEmbedTarget(content: string, frag: string): { text: string; line
 
 function findNoteByRef(notes: Note[], target: string): Note | undefined {
   const lower = target.toLowerCase();
+  if (isHtmlFile(target)) {
+    return (
+      notes.find((n) => isHtmlFile(n.path) && n.path.toLowerCase() === lower) ??
+      notes.find((n) => isHtmlFile(n.path) && n.path.toLowerCase().endsWith("/" + lower))
+    );
+  }
   const withMd = lower.endsWith(".md") ? lower : `${lower}.md`;
-  return notes.find(
-    (n) =>
-      n.title.toLowerCase() === lower ||
-      n.path.toLowerCase() === lower ||
-      n.path.toLowerCase() === withMd,
+  return (
+    notes.find(
+      (n) =>
+        n.path.toLowerCase() === lower ||
+        n.path.toLowerCase() === withMd ||
+        n.title.toLowerCase() === lower,
+    ) ??
+    notes.find((n) => n.path.toLowerCase().endsWith("/" + lower))
   );
 }
 
@@ -39,17 +51,23 @@ function buildDecorations(doc: Node, notes: Note[], enabled: boolean): Decoratio
     NOTE_EMBED_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = NOTE_EMBED_RE.exec(node.text)) !== null) {
-      const title = match[1].trim();
-      const frag = match[2]?.trim() ?? null;
-      if (MEDIA_EXT_RE.test(title)) continue;
+      const fullRef = match[1].trim();
+      const pipeIdx = fullRef.indexOf("|");
+      const targetPart = (pipeIdx >= 0 ? fullRef.slice(0, pipeIdx) : fullRef).trim();
+      const alias = pipeIdx >= 0 ? fullRef.slice(pipeIdx + 1).trim() || null : null;
+      const hashIdx = targetPart.indexOf("#");
+      const title = (hashIdx >= 0 ? targetPart.slice(0, hashIdx) : targetPart).trim();
+      const frag = hashIdx >= 0 ? targetPart.slice(hashIdx + 1).trim() || null : null;
+      if (!title || MEDIA_EXT_RE.test(title)) continue;
 
       const from = pos + match.index;
       const to = from + match[0].length;
       const linkedNote = findNoteByRef(notes, title);
-      const displayTitle = frag ? title + " \u203a " + frag : title;
+      const displayTitle = alias ?? (frag ? title + " \u203a " + frag : title);
 
       const capturedNote = linkedNote;
       const capturedFrag = frag;
+      const isHtmlEmbed = Boolean(capturedNote && isHtmlFile(capturedNote.path));
 
       decorations.push(
         Decoration.widget(from, () => {
@@ -57,17 +75,53 @@ function buildDecorations(doc: Node, notes: Note[], enabled: boolean): Decoratio
           card.className = "grimoire-note-embed";
           const header = document.createElement("div");
           header.className = "grimoire-note-embed-header";
-          header.textContent = "\uD83D\uDCC4 " + displayTitle;
+          header.textContent = (isHtmlEmbed ? "\uD83C\uDF10 " : "\uD83D\uDCC4 ") + displayTitle;
           let resolvedLine: number | undefined;
           if (capturedNote) {
             header.style.cursor = "pointer";
-            header.title = "Open embedded target";
+            header.title = isHtmlEmbed ? "Open HTML visual" : "Open embedded target";
             header.addEventListener("click", () => {
               useStore.getState().navigateToNote(capturedNote.id, resolvedLine);
             });
           }
           card.appendChild(header);
-          if (capturedNote) {
+          if (capturedNote && isHtmlEmbed) {
+            const body = document.createElement("div");
+            body.className = "grimoire-note-embed-body";
+            body.style.padding = "0";
+            body.textContent = "Loading HTML visual\u2026";
+            card.appendChild(body);
+            const vp = useStore.getState().vaultPath;
+            if (vp) {
+              void invoke<string>("read_file", {
+                vault: vp,
+                path: capturedNote.path,
+                expectedExtensions: [".html", ".htm"],
+              })
+                .then((htmlText) => {
+                  if (!body.isConnected) return;
+                  body.textContent = "";
+                  const handle = createSandboxedHtmlIframe(htmlText, {
+                    minHeight: 80,
+                    maxHeight: 1200,
+                    title: capturedNote.title || capturedNote.path,
+                  });
+                  body.appendChild(handle.iframe);
+                  const obs = new MutationObserver(() => {
+                    if (!card.isConnected) {
+                      handle.destroy();
+                      obs.disconnect();
+                    }
+                  });
+                  if (card.parentNode) {
+                    obs.observe(document.body, { childList: true, subtree: true });
+                  }
+                })
+                .catch(() => {
+                  if (body.isConnected) body.textContent = "Failed to load HTML visual";
+                });
+            }
+          } else if (capturedNote) {
             const body = document.createElement("div");
             body.className = "grimoire-note-embed-body";
             const renderText = (fullContent: string) => {

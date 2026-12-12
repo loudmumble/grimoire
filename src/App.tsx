@@ -124,10 +124,18 @@ const ExcalidrawView = React.lazy(() => import("@/components/editor/ExcalidrawVi
 const ImageViewer = React.lazy(() => import("@/components/editor/ImageViewer"));
 const CanvasView = React.lazy(() => import("@/components/editor/CanvasView"));
 const PdfViewer = React.lazy(() => import("@/components/editor/PdfViewer"));
+const HtmlViewer = React.lazy(() => import("@/components/editor/HtmlViewer"));
 const FileRecoveryModal = React.lazy(() => import("@/components/ui/FileRecoveryModal"));
 const QuickCaptureModal = React.lazy(() => import("@/components/ui/QuickCaptureModal"));
 
-import { isCustomViewerFile } from "@/lib/fileTypes";
+import { isCustomViewerFile, isHtmlFile } from "@/lib/fileTypes";
+import {
+  enqueueHtmlWrite,
+  writeHtmlWithConflictCheck,
+  cancelHtmlViewerTimers,
+  bumpHtmlWriteEpoch,
+  setHtmlBaseline,
+} from "@/lib/htmlWriteQueue";
 import FileDrop from "@/components/editor/FileDrop";
 import FrontmatterEditor from "@/components/editor/FrontmatterEditor";
 import RightSidebar from "@/components/layout/RightSidebar";
@@ -597,13 +605,22 @@ function App() {
 
       const currentEffectiveNoteId = state.activeTabId ?? state.activeNoteId;
 
+      const saveForClose = (vault: string, filePath: string, contentToSave: string) =>
+        isHtmlFile(filePath)
+          ? enqueueHtmlWrite(vault, filePath, async () => {
+              await writeHtmlWithConflictCheck(vault, filePath, contentToSave);
+              lastSelfWriteTime.current = Date.now();
+              lastWrittenContent.set(filePath, contentToSave);
+            })
+          : writeNote(vault, filePath, contentToSave);
+
       if (vp && currentEffectiveNoteId) {
         const note = state.notes.find((n) => n.id === currentEffectiveNoteId);
         if (note && state.loadedNoteIds.has(currentEffectiveNoteId)) {
           // "" is a valid save; a missing entry means the text was never loaded.
           const contentToSave = state.noteContent.get(currentEffectiveNoteId);
-          if (contentToSave !== undefined) {
-            saves.push(writeNote(vp, note.path, contentToSave));
+          if (contentToSave !== undefined && (!isHtmlFile(note.path) || state.unsavedNoteIds.has(currentEffectiveNoteId))) {
+            saves.push(saveForClose(vp, note.path, contentToSave));
           }
           savedIds.add(currentEffectiveNoteId);
         }
@@ -616,7 +633,7 @@ function App() {
           const note = state.notes.find((n) => n.id === noteId);
           const content = state.noteContent.get(noteId);
           if (note && content !== undefined && state.loadedNoteIds.has(noteId)) {
-            saves.push(writeNote(vp, note.path, content));
+            saves.push(saveForClose(vp, note.path, content));
           }
         }
       }
@@ -844,6 +861,74 @@ function App() {
         tags: [],
       });
       useStore.getState().navigateToNote(name);
+    });
+  }, []);
+
+  const createNewHtmlVisual = useCallback(() => {
+    const vp = useStore.getState().vaultPath;
+    if (!vp) return;
+    const suffix =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID().slice(0, 8)
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const name = `Visual ${new Date().toISOString().slice(0, 10)}-${suffix}.html`;
+    const initial = `<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    body { padding: 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--overlay);
+      border-radius: 8px;
+      padding: 16px;
+    }
+    .bars { display: flex; align-items: flex-end; gap: 12px; height: 140px; margin-top: 12px; }
+    .bar {
+      flex: 1;
+      background: var(--accent, #89b4fa);
+      border-radius: 4px 4px 0 0;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding-bottom: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--bg, #1e1e2e);
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h3 style="margin: 0 0 4px;">HTML Visual</h3>
+    <div style="font-size: 12px; color: var(--muted);">Embed in any Markdown note with <code>![[${name}]]</code></div>
+    <div class="bars">
+      <div class="bar" style="height: 45%;">Q1</div>
+      <div class="bar" style="height: 70%;">Q2</div>
+      <div class="bar" style="height: 55%;">Q3</div>
+      <div class="bar" style="height: 92%;">Q4</div>
+    </div>
+  </div>
+</body>
+</html>
+`;
+    void invoke("create_file_exclusive", { vault: vp, path: name, content: initial }).then(() => {
+      if (useStore.getState().vaultPath !== vp) return;
+      const now = Date.now();
+      useStore.getState().addNote({
+        id: name,
+        title: name.replace(/\.html?$/i, ""),
+        content: initial,
+        path: name,
+        wordCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        tags: [],
+      });
+      useStore.getState().navigateToNote(name);
+    }).catch((err) => {
+      console.error("Failed to create HTML visual:", err);
+      addToastRef.current?.(`Could not create HTML visual: ${err instanceof Error ? err.message : String(err)}`, "error", 6000);
     });
   }, []);
 
@@ -1287,7 +1372,7 @@ function App() {
     }
   }
 
-  function selectVault(path: string, name: string) {
+  async function selectVault(path: string, name: string) {
     const st = useStore.getState();
     if (!isMobile && st.openVaultsInNewWindow && st.vaultPath && path !== st.vaultPath) {
       st.addRecentVault(path, name);
@@ -1297,6 +1382,41 @@ function App() {
         addToastRef.current?.(`Couldn't open new window: ${err instanceof Error ? err.message : String(err)}`, "error", 5000);
       });
       return;
+    }
+    // Settle departing unsaved HTML drafts before switching vaults so they are
+    // not dropped on HtmlViewer unmount or overwritten by a same-ID note in the new vault.
+    if (st.vaultPath && path !== st.vaultPath) {
+      const departingVault = st.vaultPath;
+      const htmlFlushes: Promise<void>[] = [];
+      for (const noteId of st.unsavedNoteIds) {
+        if (st.readOnlyNoteIds.includes(noteId)) continue;
+        const note = st.notes.find((n) => n.id === noteId);
+        const draft = st.noteContent.get(noteId);
+        if (note && isHtmlFile(note.path) && draft !== undefined) {
+          cancelHtmlViewerTimers(departingVault, note.path);
+          htmlFlushes.push(
+            enqueueHtmlWrite(departingVault, note.path, async () => {
+              await writeHtmlWithConflictCheck(departingVault, note.path, draft);
+              const cur = useStore.getState();
+              if (cur.vaultPath === departingVault && cur.noteContent.get(noteId) === draft) {
+                cur.markSaved(noteId);
+              }
+            }),
+          );
+        }
+      }
+      if (htmlFlushes.length > 0) {
+        try {
+          await Promise.all(htmlFlushes);
+        } catch (err) {
+          addToastRef.current?.(
+            `Could not save HTML draft before switching vaults: ${err instanceof Error ? err.message : String(err)}`,
+            "error",
+            5000,
+          );
+          return;
+        }
+      }
     }
     if (path === st.vaultPath) {
       setVaultLoadNonce((n) => n + 1);
@@ -1799,8 +1919,7 @@ function App() {
     const state = useStore.getState();
     const note = state.notes.find((n) => n.id === effectiveNoteId);
     if (note) {
-      const lower = note.path.toLowerCase();
-      if (lower.endsWith(".excalidraw") || lower.endsWith(".canvas") || lower.endsWith(".pdf") || isImageFile(note.path)) {
+      if (isCustomViewerFile(note.path)) {
         return; // Dedicated viewers manage their own persistence
       }
       state.flushPendingContent();
@@ -2230,6 +2349,7 @@ function App() {
           onFileRecovery={() => setFileRecoveryOpen(true)}
           onQuickCapture={() => setQuickCaptureOpen(true)}
           onNewCanvas={createNewCanvas}
+          onNewHtmlVisual={createNewHtmlVisual}
           onNewWindow={!isMobile ? () => { void invoke("window:new").catch(console.error); } : undefined}
         />
       )}
@@ -2527,6 +2647,16 @@ function App() {
                       <PdfViewer key={activeNote.id} noteId={activeNote.id} />
                     </React.Suspense>
                   </ErrorBoundary>
+                ) : isHtmlFile(activeNote.path) ? (
+                  <ErrorBoundary key={`eb-html-${activeNote.id}`}>
+                    <React.Suspense fallback={
+                      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)", fontSize: 13 }}>
+                        Loading HTML visual...
+                      </div>
+                    }>
+                      <HtmlViewer key={activeNote.id} noteId={activeNote.id} />
+                    </React.Suspense>
+                  </ErrorBoundary>
                 ) : isImageFile(activeNote.path) ? (
                   <ErrorBoundary key={`eb-img-${activeNote.id}`}>
                     <React.Suspense fallback={
@@ -2770,17 +2900,29 @@ function App() {
             const vp = useStore.getState().vaultPath;
             if (!vp) return;
             try {
+              const writeResolved = async (resolvedContent: string) => {
+                if (isHtmlFile(target.notePath)) {
+                  cancelHtmlViewerTimers(vp, target.notePath);
+                  bumpHtmlWriteEpoch(vp, target.notePath);
+                  await enqueueHtmlWrite(vp, target.notePath, async () => {
+                    await writeNote(vp, target.notePath, resolvedContent);
+                    setHtmlBaseline(vp, target.notePath, resolvedContent);
+                  });
+                } else {
+                  await writeNote(vp, target.notePath, resolvedContent);
+                }
+              };
               if (choice === "theirs") {
-                await writeNote(vp, target.notePath, target.remoteContent);
+                await writeResolved(target.remoteContent);
                 useStore.getState().forceSetNoteContent(target.noteId, target.remoteContent);
-                useStore.getState().bumpExternalVersion(target.noteId);
                 useStore.getState().markSaved(target.noteId);
+                useStore.getState().bumpExternalVersion(target.noteId);
               } else if (choice === "both") {
                 const merged = `${target.localContent.trimEnd()}\n\n---\n\n${target.remoteContent.trimStart()}`;
-                await writeNote(vp, target.notePath, merged);
+                await writeResolved(merged);
                 useStore.getState().forceSetNoteContent(target.noteId, merged);
-                useStore.getState().bumpExternalVersion(target.noteId);
                 useStore.getState().markSaved(target.noteId);
+                useStore.getState().bumpExternalVersion(target.noteId);
               }
               await invoke("delete_file", { vault: vp, path: target.conflictPath }).catch(() => { /* best-effort */ });
               useStore.getState().deleteNote(target.conflictPath);

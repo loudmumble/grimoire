@@ -7,6 +7,7 @@ import hljs from "@/lib/hljs";
 import { enrichHljs } from "@/lib/enrichHighlight";
 import { getMermaid, getKatex } from "@/lib/lazyRender";
 import { sanitizeHtml } from "@/lib/sanitize";
+import { isHtmlFenceLanguage, createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
 import { useStore } from "@/store";
 
 const CODE_BLOCK_KEY = new PluginKey<DecorationSet>("grimoire-codeblock");
@@ -210,6 +211,26 @@ export const editableCodeBlockPlugin = $prose(() =>
           const COPY_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
           const CHECK_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 12 9 17 20 6"></polyline></svg>';
 
+          let htmlPreviewEnabled = true;
+          const htmlToggleBtn = document.createElement("button");
+          htmlToggleBtn.type = "button";
+          htmlToggleBtn.className = "grimoire-codeblock-copy";
+          htmlToggleBtn.style.pointerEvents = "auto";
+          htmlToggleBtn.style.fontSize = "11px";
+          htmlToggleBtn.style.padding = "1px 6px";
+          htmlToggleBtn.style.marginLeft = "auto";
+          htmlToggleBtn.style.marginRight = "4px";
+          htmlToggleBtn.style.display = "none";
+          htmlToggleBtn.title = "Toggle sandboxed HTML preview";
+          htmlToggleBtn.textContent = "Hide preview";
+          htmlToggleBtn.addEventListener("mousedown", (e) => e.stopPropagation());
+          htmlToggleBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            htmlPreviewEnabled = !htmlPreviewEnabled;
+            htmlToggleBtn.textContent = htmlPreviewEnabled ? "Hide preview" : "Preview";
+            void renderPreviewNow();
+          });
+
           const copyBtn = document.createElement("button");
           copyBtn.className = "grimoire-codeblock-copy";
           copyBtn.title = "Copy code";
@@ -227,6 +248,7 @@ export const editableCodeBlockPlugin = $prose(() =>
           });
 
           header.appendChild(langInput);
+          header.appendChild(htmlToggleBtn);
           header.appendChild(copyBtn);
 
           const pre = document.createElement("pre");
@@ -251,9 +273,9 @@ export const editableCodeBlockPlugin = $prose(() =>
           footer.contentEditable = "false";
           footer.textContent = "```";
 
-          // Live preview below the code for mermaid diagrams and latex
-          // blocks (Edit-mode parity with reading mode) — updates as the
-          // user types, keeps the last good render on parse errors.
+          // Live preview below the code for mermaid diagrams, latex, and
+          // sandboxed HTML blocks (Edit-mode parity with reading mode) —
+          // updates as the user types, keeps the last good render on parse errors.
           const previewHost = document.createElement("div");
           previewHost.className = "grimoire-codeblock-preview";
           previewHost.contentEditable = "false";
@@ -266,16 +288,50 @@ export const editableCodeBlockPlugin = $prose(() =>
 
           let previewToken = 0;
           let previewTimer: ReturnType<typeof setTimeout> | null = null;
+          let htmlIframeHandle: SandboxedIframeHandle | null = null;
+
+          function destroyHtmlIframe() {
+            if (htmlIframeHandle) {
+              htmlIframeHandle.destroy();
+              htmlIframeHandle = null;
+            }
+          }
 
           async function renderPreviewNow() {
+            const token = ++previewToken;
             const lang = (langInput.value || "").trim().toLowerCase();
             const code = currentText.trim();
+            const isHtml = isHtmlFenceLanguage(lang);
+            htmlToggleBtn.style.display = isHtml ? "inline-flex" : "none";
+
+            if (isHtml) {
+              if (!code || !htmlPreviewEnabled) {
+                destroyHtmlIframe();
+                previewHost.innerHTML = "";
+                previewHost.style.display = "none";
+                return;
+              }
+              if (!htmlIframeHandle) {
+                previewHost.innerHTML = "";
+                htmlIframeHandle = createSandboxedHtmlIframe(code, {
+                  minHeight: 60,
+                  maxHeight: 1000,
+                  title: "Sandboxed HTML block preview",
+                });
+                previewHost.appendChild(htmlIframeHandle.iframe);
+              } else {
+                htmlIframeHandle.update(code);
+              }
+              previewHost.style.display = "block";
+              return;
+            }
+
+            destroyHtmlIframe();
             if ((lang !== "mermaid" && lang !== "latex") || !code) {
               previewHost.innerHTML = "";
               previewHost.style.display = "none";
               return;
             }
-            const token = ++previewToken;
             try {
               if (lang === "latex") {
                 const k = await getKatex();
@@ -305,7 +361,7 @@ export const editableCodeBlockPlugin = $prose(() =>
           }
 
           // Source of truth is the ProseMirror node's text. currentText feeds
-          // the copy button and the mermaid/latex preview; syntax colouring is
+          // the copy button and the mermaid/latex/html preview; syntax colouring is
           // handled entirely by plugin decorations, not by this nodeview.
           let currentNode = node;
           let currentText = node.textContent || "";
@@ -318,7 +374,7 @@ export const editableCodeBlockPlugin = $prose(() =>
 
           return {
             dom, contentDOM,
-            // We mutate our own DOM outside contentDOM (async mermaid/KaTeX
+            // We mutate our own DOM outside contentDOM (async mermaid/KaTeX/HTML
             // preview, "Copied!" label). Without this, ProseMirror's
             // MutationObserver treats those as foreign edits and recreates the
             // nodeview — the async preview then re-fires on the fresh instance,
@@ -343,6 +399,7 @@ export const editableCodeBlockPlugin = $prose(() =>
             destroy: () => {
               if (previewTimer) clearTimeout(previewTimer);
               previewToken++;
+              destroyHtmlIframe();
             },
           };
         },

@@ -306,7 +306,8 @@ export function registerVaultHandlers() {
           await walk(fullPath, depth + 1);
         } else if (isFile) {
           if (!hiddenFiles && e.name.startsWith(".")) continue;
-          if (!allExt && path.extname(e.name).toLowerCase() !== ".md") continue;
+          const fileExt = path.extname(e.name).toLowerCase();
+          if (!allExt && fileExt !== ".md" && fileExt !== ".html" && fileExt !== ".htm") continue;
           pendingFiles.push({ fullPath, name: e.name });
         }
       }
@@ -350,8 +351,14 @@ export function registerVaultHandlers() {
     return [...dirs, ...entries];
   });
 
-  ipcMain.handle("read_file", async (_event, args: { vault: string; path: string }) => {
+  ipcMain.handle("read_file", async (_event, args: { vault: string; path: string; expectedExtensions?: string[] }) => {
     const full = resolve(args.vault, args.path);
+    if (args.expectedExtensions && args.expectedExtensions.length > 0) {
+      const lowerFull = full.toLowerCase();
+      if (!args.expectedExtensions.some((ext) => lowerFull.endsWith(ext.toLowerCase()))) {
+        throw new Error("Resolved file type does not match expected extension");
+      }
+    }
     return fsp.readFile(full, "utf-8");
   });
 

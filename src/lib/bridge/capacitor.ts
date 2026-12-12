@@ -200,7 +200,8 @@ async function listVaultFiles(args: Record<string, unknown>): Promise<VaultEntry
           await walk(fullPath, depth + 1);
         } else {
           if (!showHiddenFiles && file.name.startsWith(".")) continue;
-          if (!allExt && extname(file.name).toLowerCase() !== ".md") continue;
+          const fileExt = extname(file.name).toLowerCase();
+          if (!allExt && fileExt !== ".md" && fileExt !== ".html" && fileExt !== ".htm") continue;
           const relative = relativePath(vaultRoot, fullPath);
           entries.push({
             path: relative,

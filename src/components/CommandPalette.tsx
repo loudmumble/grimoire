@@ -27,10 +27,11 @@ interface CommandPaletteProps {
   onFileRecovery?: () => void;
   onQuickCapture?: () => void;
   onNewCanvas?: () => void;
+  onNewHtmlVisual?: () => void;
   onNewWindow?: () => void;
 }
 
-export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf, onExportHtml, onExportMarkdown, onRandomNote, onNewNoteFromTemplate, onInsertTemplate, onTranscribeAudio, onConsolidateVault, onAnalyzeNote, onForceSave, onFileRecovery, onQuickCapture, onNewCanvas, onNewWindow }: CommandPaletteProps) {
+export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf, onExportHtml, onExportMarkdown, onRandomNote, onNewNoteFromTemplate, onInsertTemplate, onTranscribeAudio, onConsolidateVault, onAnalyzeNote, onForceSave, onFileRecovery, onQuickCapture, onNewCanvas, onNewHtmlVisual, onNewWindow }: CommandPaletteProps) {
   const {
     notes,
     openNoteRespectingSetting,
@@ -142,6 +143,7 @@ export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf,
     ...(onFileRecovery ? [{ id: "file-recovery", label: "File Recovery & Vault Trash", icon: <Trash2 size={14} />, action: () => { setCommandPaletteOpen(false); onFileRecovery(); } }] : []),
     ...(onQuickCapture ? [{ id: "quick-capture", label: "Quick Capture to Daily Note / Inbox", icon: <Sparkles size={14} />, shortcut: "Ctrl+Shift+G", action: () => { setCommandPaletteOpen(false); onQuickCapture(); } }] : []),
     ...(onNewCanvas ? [{ id: "new-canvas", label: "New Spatial Canvas (.canvas)", icon: <Plus size={14} />, action: () => { setCommandPaletteOpen(false); onNewCanvas(); } }] : []),
+    ...(onNewHtmlVisual ? [{ id: "new-html-visual", label: "New HTML Visual (.html)", icon: <Plus size={14} />, action: () => { setCommandPaletteOpen(false); onNewHtmlVisual(); } }] : []),
   ], [
     setCommandPaletteOpen, onNewNote, onNewWindow, onNewDailyNote, showPreview, setShowPreview,
     sidebarCollapsed, setSidebarCollapsed, setSettingsOpen, setConflictCleanupOpen, onExportPdf, onExportHtml,
@@ -150,7 +152,7 @@ export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf,
     onForceSave, vimMode, setVimMode, privacyGlassesEnabled, setPrivacyGlassesEnabled,
     setEditorMode, activeNoteId, starredNoteIds, toggleStar, onRandomNote,
     onNewNoteFromTemplate, onInsertTemplate, onTranscribeAudio, onConsolidateVault, onAnalyzeNote,
-    onFileRecovery, onQuickCapture, onNewCanvas,
+    onFileRecovery, onQuickCapture, onNewCanvas, onNewHtmlVisual,
   ]);
 
   const filteredNotes = useMemo<Note[]>(() => {

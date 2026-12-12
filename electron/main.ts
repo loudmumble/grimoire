@@ -1,4 +1,4 @@
-import { app, BrowserWindow, protocol, net, Menu, ipcMain, globalShortcut } from "electron";
+import { app, BrowserWindow, protocol, net, Menu, ipcMain, globalShortcut, webContents } from "electron";
 import * as fs from "fs";
 import * as path from "path";
 import * as url from "url";
@@ -281,6 +281,86 @@ app.whenReady().then(() => {
   // Seed pathRegistry from persisted recent vaults in ~/.grimoire before any
   // renderer code runs, so previously opened vaults work without trusting IPC.
   seedAllowedRootsFromConfig();
+
+  interface SandboxFrameEntry {
+    html: string;
+    ownerId: number;
+  }
+  const sandboxFrames = new Map<string, SandboxFrameEntry>();
+  const ownerFrameCleanupHooked = new Set<number>();
+  const MAX_SANDBOX_FRAMES_PER_OWNER = 100;
+  const SANDBOX_FRAME_CSP =
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';";
+
+  ipcMain.handle("html-sandbox:register", (event, args: { id: string; html: string }) => {
+    if (!args || typeof args.id !== "string" || typeof args.html !== "string") return false;
+    if (!/^[a-zA-Z0-9_-]{16,80}$/.test(args.id)) return false;
+    const ownerId = event.sender.id;
+    const existing = sandboxFrames.get(args.id);
+    if (existing && existing.ownerId !== ownerId) {
+      return false;
+    }
+    if (!ownerFrameCleanupHooked.has(ownerId)) {
+      ownerFrameCleanupHooked.add(ownerId);
+      event.sender.once("destroyed", () => {
+        ownerFrameCleanupHooked.delete(ownerId);
+        for (const [fid, entry] of sandboxFrames) {
+          if (entry.ownerId === ownerId) sandboxFrames.delete(fid);
+        }
+      });
+    }
+    sandboxFrames.delete(args.id);
+    sandboxFrames.set(args.id, { html: args.html, ownerId });
+    // Cap entries per owner so one window cannot evict another window's frames
+    let ownerCount = 0;
+    let oldestForOwner: string | undefined;
+    for (const [fid, entry] of sandboxFrames) {
+      if (entry.ownerId === ownerId) {
+        if (oldestForOwner === undefined) oldestForOwner = fid;
+        ownerCount++;
+      }
+    }
+    if (ownerCount > MAX_SANDBOX_FRAMES_PER_OWNER && oldestForOwner !== undefined) {
+      sandboxFrames.delete(oldestForOwner);
+    }
+    return true;
+  });
+
+  ipcMain.handle("html-sandbox:unregister", (event, args: { id: string }) => {
+    if (!args || typeof args.id !== "string") return false;
+    const existing = sandboxFrames.get(args.id);
+    if (existing && existing.ownerId !== event.sender.id) return false;
+    sandboxFrames.delete(args.id);
+    return true;
+  });
+
+  protocol.handle("grimoire-sandbox", (request) => {
+    // Only serve sandboxed HTML documents to iframe navigations; block direct
+    // fetch/XHR or top-level navigations. Combined with 128-bit CSPRNG frame IDs
+    // and live-owner verification, each URL acts as a short-lived iframe capability.
+    const dest = request.headers.get("sec-fetch-dest");
+    if (dest && dest !== "iframe") {
+      return new Response("Forbidden", { status: 403 });
+    }
+    const clean = request.url.replace("grimoire-sandbox://frame/", "").split(/[?#]/)[0];
+    const entry = sandboxFrames.get(clean);
+    if (entry === undefined) {
+      return new Response("Not Found", { status: 404 });
+    }
+    const owner = webContents.fromId(entry.ownerId);
+    if (!owner || owner.isDestroyed()) {
+      sandboxFrames.delete(clean);
+      return new Response("Not Found", { status: 404 });
+    }
+    return new Response(entry.html, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": SANDBOX_FRAME_CSP,
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  });
 
   protocol.handle("grimoire-asset", (request) => {
     const rawPath = request.url.replace("grimoire-asset://", "").split(/[?#]/)[0];
