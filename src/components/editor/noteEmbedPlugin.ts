@@ -23,6 +23,13 @@ function extractEmbedTarget(content: string, frag: string): { text: string; line
 
 function findNoteByRef(notes: Note[], target: string): Note | undefined {
   const lower = target.toLowerCase();
+  if (isHtmlFile(target)) {
+    return (
+      notes.find((n) => n.path.toLowerCase() === lower) ??
+      notes.find((n) => n.path.toLowerCase().endsWith("/" + lower)) ??
+      notes.find((n) => n.title.toLowerCase() === lower)
+    );
+  }
   const withMd = lower.endsWith(".md") ? lower : `${lower}.md`;
   return (
     notes.find(
@@ -45,14 +52,18 @@ function buildDecorations(doc: Node, notes: Note[], enabled: boolean): Decoratio
     NOTE_EMBED_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = NOTE_EMBED_RE.exec(node.text)) !== null) {
-      const title = match[1].trim();
+      const rawTarget = match[1].trim();
+      const pipeIdx = rawTarget.indexOf("|");
+      const title = (pipeIdx >= 0 ? rawTarget.slice(0, pipeIdx) : rawTarget).trim();
+      const alias = pipeIdx >= 0 ? rawTarget.slice(pipeIdx + 1).trim() : null;
       const frag = match[2]?.trim() ?? null;
-      if (MEDIA_EXT_RE.test(title)) continue;
+      if (!title || MEDIA_EXT_RE.test(title)) continue;
 
       const from = pos + match.index;
       const to = from + match[0].length;
       const linkedNote = findNoteByRef(notes, title);
-      const displayTitle = frag ? title + " \u203a " + frag : title;
+      const labelBase = alias || title;
+      const displayTitle = frag ? labelBase + " \u203a " + frag : labelBase;
 
       const capturedNote = linkedNote;
       const capturedFrag = frag;

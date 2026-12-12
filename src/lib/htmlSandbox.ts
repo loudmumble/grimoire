@@ -72,22 +72,61 @@ export interface BuildSandboxOptions {
 
 const INLINE_SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
 const INLINE_HANDLER_TAG_RE = /<([a-zA-Z][a-zA-Z0-9:-]*)(\s[^>]*?)(\/?)>/g;
-const INLINE_HANDLER_ATTR_RE = /\s+(on[a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+const INLINE_HANDLER_ATTR_RE = /\s+(on[a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+
+/** Events defined on <body> that HTML forwards to `window` rather than firing on body. */
+const WINDOW_BODY_EVENTS = new Set([
+  "load",
+  "resize",
+  "scroll",
+  "hashchange",
+  "popstate",
+  "beforeunload",
+  "unload",
+  "pageshow",
+  "pagehide",
+  "online",
+  "offline",
+  "message",
+  "messageerror",
+  "storage",
+  "error",
+  "unhandledrejection",
+  "rejectionhandled",
+  "afterprint",
+  "beforeprint",
+  "languagechange",
+]);
 
 function decodeHtmlAttr(s: string): string {
   return s
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#([0-9]+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&#39;|&apos;/g, "'")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");
 }
 
-function externalizeInlineScriptsAndHandlers(
+function buildHandlerBinderCode(
+  bindings: Array<{ target: "window" | string; event: string; code: string }>,
+): string {
+  const lines = bindings.map((b) => {
+    const ev = JSON.stringify(b.event);
+    if (b.target === "window") {
+      return `window.addEventListener(${ev},function(event){var res=(function(event){\n${b.code}\n}).call(window,event);if(res===false)event.preventDefault();});`;
+    }
+    const sel = JSON.stringify(`[${b.target}="1"]`);
+    return `document.querySelectorAll(${sel}).forEach(function(el){el.addEventListener(${ev},function(event){var res=(function(event){\n${b.code}\n}).call(el,event);if(res===false)event.preventDefault();});});`;
+  });
+  return `(function(){\n${lines.join("\n")}\n})();`;
+}
+
+function externalizeViaRegexFallback(
   html: string,
   createScriptUrl: (code: string) => string,
 ): { html: string; handlerScriptTag: string } {
-  // 1. Replace <script> bodies with blob: URLs first so we don't scan JS strings for HTML tags
   let processed = html.replace(INLINE_SCRIPT_RE, (full, attrs: string, code: string) => {
     if (/\bsrc\s*=/i.test(attrs)) return full;
     const typeMatch = attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i);
@@ -98,53 +137,51 @@ function externalizeInlineScriptsAndHandlers(
       }
     }
     if (!code.trim()) return "";
-    const url = createScriptUrl(code);
-    return `<script${attrs} src="${url}"></script>`;
+    return `<script${attrs} src="${createScriptUrl(code)}"></script>`;
   });
 
-  // 2. Protect <style> blocks from attribute scanning, then extract inline on* event handlers
   const styleBlocks: string[] = [];
   processed = processed.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, (m) => {
     styleBlocks.push(m);
     return `<!--__GRIMOIRE_STYLE_${styleBlocks.length - 1}__-->`;
   });
 
-  const bindings: Array<{ attr: string; event: string; code: string }> = [];
+  const bindings: Array<{ target: "window" | string; event: string; code: string }> = [];
   let handlerIdx = 0;
 
   processed = processed.replace(INLINE_HANDLER_TAG_RE, (full, tagName: string, attrs: string, selfClose: string) => {
     if (!/\bon[a-z]+\s*=/i.test(attrs)) return full;
+    const isBody = tagName.toLowerCase() === "body";
     let elemAttr: string | null = null;
-    const cleanedAttrs = attrs.replace(INLINE_HANDLER_ATTR_RE, (_m, evAttr: string, dq: string | undefined, sq: string | undefined) => {
-      const rawCode = decodeHtmlAttr(dq ?? sq ?? "").trim();
-      if (!rawCode) return "";
-      if (!elemAttr) {
-        elemAttr = `data-grimoire-ev-${++handlerIdx}`;
-      }
-      bindings.push({
-        attr: elemAttr,
-        event: evAttr.slice(2).toLowerCase(),
-        code: rawCode,
-      });
-      return "";
-    });
-    if (!elemAttr) return full;
-    return `<${tagName}${cleanedAttrs} ${elemAttr}="1"${selfClose}>`;
+    const cleanedAttrs = attrs.replace(
+      INLINE_HANDLER_ATTR_RE,
+      (_m, evAttr: string, dq: string | undefined, sq: string | undefined, uq: string | undefined) => {
+        const rawCode = decodeHtmlAttr(dq ?? sq ?? uq ?? "").trim();
+        if (!rawCode) return "";
+        const evName = evAttr.slice(2).toLowerCase();
+        if (isBody && WINDOW_BODY_EVENTS.has(evName)) {
+          bindings.push({ target: "window", event: evName, code: rawCode });
+          return "";
+        }
+        if (!elemAttr) {
+          elemAttr = `data-grimoire-ev-${++handlerIdx}`;
+        }
+        bindings.push({ target: elemAttr, event: evName, code: rawCode });
+        return "";
+      },
+    );
+    if (!elemAttr && cleanedAttrs === attrs) return full;
+    return elemAttr
+      ? `<${tagName}${cleanedAttrs} ${elemAttr}="1"${selfClose}>`
+      : `<${tagName}${cleanedAttrs}${selfClose}>`;
   });
 
-  // Restore <style> blocks
   processed = processed.replace(/<!--__GRIMOIRE_STYLE_(\d+)__-->/g, (_m, idx) => styleBlocks[Number(idx)] ?? "");
 
   if (bindings.length === 0) {
     return { html: processed, handlerScriptTag: "" };
   }
-
-  const binderLines = bindings.map((b) => {
-    const sel = JSON.stringify(`[${b.attr}="1"]`);
-    const ev = JSON.stringify(b.event);
-    return `document.querySelectorAll(${sel}).forEach(function(el){el.addEventListener(${ev},function(event){var res=(function(event){\n${b.code}\n}).call(el,event);if(res===false)event.preventDefault();});});`;
-  });
-  const binderUrl = createScriptUrl(`(function(){\n${binderLines.join("\n")}\n})();`);
+  const binderUrl = createScriptUrl(buildHandlerBinderCode(bindings));
   return {
     html: processed,
     handlerScriptTag: `<script data-grimoire-sandbox-handlers src="${binderUrl}"></script>`,
@@ -161,8 +198,7 @@ export function buildSandboxedHtmlDocument(
     .join("\n");
 
   const autoResize = opts.autoResize !== false;
-  const baseStyle = `<style data-grimoire-sandbox-base>
-:root {
+  const baseStyleCss = `:root {
 ${varDecls}
   color-scheme: dark light;
 }
@@ -187,8 +223,8 @@ body {
 table { border-collapse: collapse; width: 100%; }
 th, td { border: 1px solid var(--overlay, #45475a); padding: 6px 10px; text-align: left; }
 th { background: var(--surface, #313244); font-weight: 600; }
-svg, canvas, img { max-width: 100%; }
-</style>`;
+svg, canvas, img { max-width: 100%; }`;
+  const baseStyle = `<style data-grimoire-sandbox-base>\n${baseStyleCss}\n</style>`;
 
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}" />`;
   const safeFrameId = JSON.stringify(opts.frameId);
@@ -227,6 +263,92 @@ svg, canvas, img { max-width: 100%; }
   setTimeout(sendHeight, 120);
 })();`;
 
+  // Prefer inert HTML parsing via DOMParser when available (browser/Electron/Capacitor):
+  // - Guarantees CSP <meta> is placed first in <head> before any author markup
+  // - Properly decodes HTML character references, unquoted attrs, and encoded > in on* handlers
+  if (typeof DOMParser !== "undefined") {
+    const parser = new DOMParser();
+    const trimmed = rawHtml.trim();
+    const isFullDoc = /^<!doctype\s+html/i.test(trimmed) || /<html[\s>]/i.test(trimmed);
+    const parsed = parser.parseFromString(
+      isFullDoc ? rawHtml : `<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body>${rawHtml}</body></html>`,
+      "text/html",
+    );
+
+    // Ensure <meta http-equiv="Content-Security-Policy"> and base style sit FIRST in <head>
+    const head = parsed.head ?? parsed.documentElement.insertBefore(parsed.createElement("head"), parsed.documentElement.firstChild);
+    const metaEl = parsed.createElement("meta");
+    metaEl.setAttribute("http-equiv", "Content-Security-Policy");
+    metaEl.setAttribute("content", SANDBOX_CSP);
+    const styleEl = parsed.createElement("style");
+    styleEl.setAttribute("data-grimoire-sandbox-base", "");
+    styleEl.textContent = baseStyleCss;
+    head.insertBefore(styleEl, head.firstChild);
+    head.insertBefore(metaEl, head.firstChild);
+
+    if (opts.createScriptUrl) {
+      // Externalize inline <script> elements and inline on* event-handler attributes
+      const scripts = Array.from(parsed.querySelectorAll("script"));
+      for (const sc of scripts) {
+        if (sc.hasAttribute("src")) continue;
+        const t = (sc.getAttribute("type") ?? "").trim().toLowerCase();
+        if (t && t !== "text/javascript" && t !== "application/javascript" && t !== "module") continue;
+        const code = sc.textContent ?? "";
+        if (!code.trim()) {
+          sc.remove();
+          continue;
+        }
+        sc.textContent = "";
+        sc.setAttribute("src", opts.createScriptUrl(code));
+      }
+
+      const bindings: Array<{ target: "window" | string; event: string; code: string }> = [];
+      let handlerIdx = 0;
+      const allEls = Array.from(parsed.querySelectorAll("*"));
+      for (const el of allEls) {
+        const isBody = el.tagName === "BODY";
+        let elemAttr: string | null = null;
+        for (const attr of Array.from(el.attributes)) {
+          if (!/^on[a-z]+$/i.test(attr.name)) continue;
+          const rawCode = attr.value.trim();
+          el.removeAttribute(attr.name);
+          if (!rawCode) continue;
+          const evName = attr.name.slice(2).toLowerCase();
+          if (isBody && WINDOW_BODY_EVENTS.has(evName)) {
+            bindings.push({ target: "window", event: evName, code: rawCode });
+          } else {
+            if (!elemAttr) {
+              elemAttr = `data-grimoire-ev-${++handlerIdx}`;
+              el.setAttribute(elemAttr, "1");
+            }
+            bindings.push({ target: elemAttr, event: evName, code: rawCode });
+          }
+        }
+      }
+
+      if (bindings.length > 0 && parsed.body) {
+        const binderEl = parsed.createElement("script");
+        binderEl.setAttribute("data-grimoire-sandbox-handlers", "");
+        binderEl.setAttribute("src", opts.createScriptUrl(buildHandlerBinderCode(bindings)));
+        parsed.body.appendChild(binderEl);
+      }
+    }
+
+    if (autoResize && parsed.body) {
+      const resizeEl = parsed.createElement("script");
+      resizeEl.setAttribute("data-grimoire-sandbox-resize", "");
+      if (opts.createScriptUrl) {
+        resizeEl.setAttribute("src", opts.createScriptUrl(resizeCode));
+      } else {
+        resizeEl.textContent = resizeCode;
+      }
+      parsed.body.appendChild(resizeEl);
+    }
+
+    return `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`;
+  }
+
+  // Fallback for non-DOM environments (e.g. Node unit tests)
   const resizeScript = autoResize
     ? opts.createScriptUrl
       ? `<script data-grimoire-sandbox-resize src="${opts.createScriptUrl(resizeCode)}"></script>`
@@ -234,7 +356,7 @@ svg, canvas, img { max-width: 100%; }
     : "";
 
   const { html: processedHtml, handlerScriptTag } = opts.createScriptUrl
-    ? externalizeInlineScriptsAndHandlers(rawHtml, opts.createScriptUrl)
+    ? externalizeViaRegexFallback(rawHtml, opts.createScriptUrl)
     : { html: rawHtml, handlerScriptTag: "" };
 
   const injectedBodyScripts = [handlerScriptTag, resizeScript].filter(Boolean).join("\n");

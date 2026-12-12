@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { isHtmlFile, isCustomViewerFile, buildRenamedPath } from "@/lib/fileTypes";
 import { isHtmlFenceLanguage, buildSandboxedHtmlDocument } from "@/lib/htmlSandbox";
+import { enqueueHtmlWrite, awaitPendingHtmlWrites } from "@/lib/htmlWriteQueue";
 
 describe("HTML file detection & fence language helpers", () => {
   it("recognizes .html and .htm as HTML custom viewer files", () => {
@@ -71,15 +72,41 @@ describe("buildSandboxedHtmlDocument", () => {
     expect(doc).toContain('src="blob:mock-3"');
   });
 
-  it("injects CSP, theme base style, and resize script into full HTML documents", () => {
+  it("binds body window-forwarded events like onload on window while keeping element handlers on elements", () => {
+    const scripts: string[] = [];
+    const doc = buildSandboxedHtmlDocument(
+      '<!DOCTYPE html><html><head><title>T</title></head><body onload="initApp()" onclick=bodyClick()><button onclick="btnClick(&apos;a&gt;b&apos;)">Go</button></body></html>',
+      {
+        frameId: "frame-win",
+        themeVars: {},
+        createScriptUrl: (code) => {
+          scripts.push(code);
+          return `blob:win-${scripts.length}`;
+        },
+      },
+    );
+
+    const binder = scripts.find((s) => !s.includes("grimoire-html-resize") && s.includes("addEventListener"));
+    expect(binder).toBeDefined();
+    expect(binder).toContain('window.addEventListener("load"');
+    expect(binder).toContain("initApp()");
+    expect(binder).toContain("bodyClick()");
+    expect(binder).toContain("btnClick('a>b')");
+    expect(doc).not.toContain("onload=");
+    expect(doc).not.toContain("onclick=");
+  });
+
+  it("injects CSP before author markup in full HTML documents", () => {
     const full = "<!DOCTYPE html><html><head><title>Chart</title></head><body><canvas id='c'></canvas></body></html>";
     const doc = buildSandboxedHtmlDocument(full, {
       frameId: "frame-full",
       themeVars: { "--accent": "#89b4fa" },
     });
 
-    expect(doc).toContain("<title>Chart</title>");
-    expect(doc).toContain('http-equiv="Content-Security-Policy"');
+    const cspIdx = doc.indexOf('http-equiv="Content-Security-Policy"');
+    const titleIdx = doc.indexOf("<title>Chart</title>");
+    expect(cspIdx).toBeGreaterThan(-1);
+    expect(titleIdx).toBeGreaterThan(cspIdx);
     expect(doc).toContain("--accent: #89b4fa;");
     expect(doc).toContain("<canvas id='c'></canvas>");
     expect(doc).toContain('"frame-full"');
@@ -94,5 +121,21 @@ describe("buildSandboxedHtmlDocument", () => {
 
     expect(doc).not.toContain("grimoire-html-resize");
     expect(doc).toContain("<div>Hi</div>");
+  });
+});
+
+describe("htmlWriteQueue", () => {
+  it("commits writes to the same vault+path in strict submission order", async () => {
+    const order: string[] = [];
+    const p1 = enqueueHtmlWrite("/vault", "chart.html", async () => {
+      await new Promise((r) => setTimeout(r, 25));
+      order.push("first");
+    });
+    const p2 = enqueueHtmlWrite("/vault", "chart.html", async () => {
+      order.push("second");
+    });
+    await awaitPendingHtmlWrites("/vault", "chart.html");
+    await Promise.all([p1, p2]);
+    expect(order).toEqual(["first", "second"]);
   });
 });

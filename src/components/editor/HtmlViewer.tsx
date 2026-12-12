@@ -3,6 +3,7 @@ import { Code2, Columns2, Eye, RefreshCw, Save } from "lucide-react";
 import { useStore } from "@/store";
 import { invoke, getBridge } from "@/lib/bridge";
 import { createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
+import { enqueueHtmlWrite, awaitPendingHtmlWrites } from "@/lib/htmlWriteQueue";
 
 interface HtmlViewerProps {
   noteId: string;
@@ -10,10 +11,19 @@ interface HtmlViewerProps {
 
 type ViewMode = "preview" | "split" | "source";
 
+function buildHtmlConflictPath(notePath: string): string {
+  const dot = notePath.lastIndexOf(".");
+  const stem = dot > 0 ? notePath.slice(0, dot) : notePath;
+  const ext = dot > 0 ? notePath.slice(dot) : ".html";
+  return `${stem}.conflict-${Date.now()}${ext}`;
+}
+
 export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   const vaultPath = useStore((s) => s.vaultPath);
   const notes = useStore((s) => s.notes);
   const theme = useStore((s) => s.theme);
+  const autoSaveEnabled = useStore((s) => s.autoSaveEnabled);
+  const autoSaveInterval = useStore((s) => s.autoSaveInterval);
   const isReadOnly = useStore((s) => s.readOnlyNoteIds.includes(noteId));
   const externalVersion = useStore((s) => s.externalVersions[noteId] ?? 0);
   const note = notes.find((n) => n.id === noteId);
@@ -31,31 +41,45 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   const iframeHandleRef = useRef<SandboxedIframeHandle | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const writeChainRef = useRef<Promise<void>>(Promise.resolve());
+  const loadGenRef = useRef(0);
   const latestSourceRef = useRef("");
+  const lastDiskContentRef = useRef<string | null>(null);
   const revisionRef = useRef(0);
   const savedRevisionRef = useRef(0);
 
   const loadHtml = useCallback(async () => {
     if (!vaultPath || !notePath) return;
+    const gen = ++loadGenRef.current;
     setLoadState("loading");
     setLoadError(null);
     try {
+      // Wait for any in-flight write for this path (e.g. from a quick close/reopen)
+      await awaitPendingHtmlWrites(vaultPath, notePath);
+      if (gen !== loadGenRef.current) return;
       const raw = await invoke<string>("read_file", { vault: vaultPath, path: notePath });
+      if (gen !== loadGenRef.current) return;
       latestSourceRef.current = raw;
+      lastDiskContentRef.current = raw;
       setSource(raw);
-      useStore.getState().forceSetNoteContent(noteId, raw);
-      useStore.getState().markSaved(noteId);
+      if (useStore.getState().vaultPath === vaultPath) {
+        useStore.getState().forceSetNoteContent(noteId, raw);
+        useStore.getState().markSaved(noteId);
+      }
       setLoadState("ready");
       setHasUnsaved(false);
     } catch (err) {
+      if (gen !== loadGenRef.current) return;
       setLoadError(err instanceof Error ? err.message : String(err));
       setLoadState("error");
     }
   }, [vaultPath, notePath, noteId]);
 
   useEffect(() => {
+    const genRef = loadGenRef;
     void loadHtml();
+    return () => {
+      genRef.current++;
+    };
   }, [loadHtml]);
 
   const initialExternalRef = useRef(true);
@@ -68,28 +92,55 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
     void loadHtml();
   }, [externalVersion, loadHtml]);
 
+  const writeWithConflictCheck = useCallback(
+    async (vp: string, pathToWrite: string, text: string) => {
+      const baseline = lastDiskContentRef.current;
+      if (baseline !== null) {
+        try {
+          const onDisk = await invoke<string>("read_file", { vault: vp, path: pathToWrite });
+          if (onDisk !== baseline && onDisk !== text) {
+            // External writer modified the file while local buffer was dirty;
+            // preserve the competing version in a conflict sidecar before saving.
+            const conflictPath = buildHtmlConflictPath(pathToWrite);
+            await invoke("create_file_exclusive", {
+              vault: vp,
+              path: conflictPath,
+              content: onDisk,
+            }).catch(() => { /* best-effort backup */ });
+          }
+        } catch {
+          // File may not exist yet or cannot be read — proceed with write
+        }
+      }
+      await invoke("write_file", { vault: vp, path: pathToWrite, content: text });
+      lastDiskContentRef.current = text;
+    },
+    [],
+  );
+
   const flushSave = useCallback(
     async (text: string, targetRev: number) => {
       if (!vaultPath || !notePath || useStore.getState().readOnlyNoteIds.includes(noteId)) return;
-      const write = writeChainRef.current.then(async () => {
+      await enqueueHtmlWrite(vaultPath, notePath, async () => {
         try {
-          await invoke("write_file", { vault: vaultPath, path: notePath, content: text });
+          await writeWithConflictCheck(vaultPath, notePath, text);
           if (targetRev > savedRevisionRef.current) {
             savedRevisionRef.current = targetRev;
           }
           if (savedRevisionRef.current >= revisionRef.current) {
             setHasUnsaved(false);
-            useStore.getState().markSaved(noteId);
+          }
+          const st = useStore.getState();
+          if (st.vaultPath === vaultPath && st.noteContent.get(noteId) === text) {
+            st.markSaved(noteId);
           }
           setSaveError(null);
         } catch (err) {
           setSaveError(err instanceof Error ? err.message : String(err));
         }
       });
-      writeChainRef.current = write;
-      await write;
     },
-    [vaultPath, notePath, noteId],
+    [vaultPath, notePath, noteId, writeWithConflictCheck],
   );
 
   const scheduleSave = useCallback(
@@ -100,20 +151,21 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
       useStore.getState().forceSetNoteContent(noteId, nextText);
       useStore.getState().markUnsaved(noteId);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (!autoSaveEnabled) return;
+      const delayMs = Math.max(400, (autoSaveInterval || 1) * 1000);
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null;
         void flushSave(nextText, rev);
-      }, 600);
+      }, delayMs);
     },
-    [flushSave, noteId],
+    [flushSave, noteId, autoSaveEnabled, autoSaveInterval],
   );
 
-  // Flush pending edits on unmount through the same serialized write chain
+  // Flush pending edits on unmount through the same shared per-path write queue
   useEffect(() => {
     const revRef = revisionRef;
     const savedRef = savedRevisionRef;
     const srcRef = latestSourceRef;
-    const chainRef = writeChainRef;
     return () => {
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
@@ -123,28 +175,33 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
         clearTimeout(previewTimerRef.current);
         previewTimerRef.current = null;
       }
+      const st = useStore.getState();
+      const stillAtPath =
+        Boolean(vaultPath && notePath) &&
+        st.vaultPath === vaultPath &&
+        st.notes.some((n) => n.id === noteId && n.path === notePath);
       if (
+        stillAtPath &&
         savedRef.current < revRef.current &&
         vaultPath &&
         notePath &&
-        !useStore.getState().readOnlyNoteIds.includes(noteId)
+        !st.readOnlyNoteIds.includes(noteId)
       ) {
         const finalText = srcRef.current;
         const finalRev = revRef.current;
-        chainRef.current = chainRef.current.then(async () => {
+        void enqueueHtmlWrite(vaultPath, notePath, async () => {
           try {
-            await invoke("write_file", {
-              vault: vaultPath,
-              path: notePath,
-              content: finalText,
-            });
+            await writeWithConflictCheck(vaultPath, notePath, finalText);
             if (finalRev > savedRef.current) savedRef.current = finalRev;
-            useStore.getState().markSaved(noteId);
+            const cur = useStore.getState();
+            if (cur.vaultPath === vaultPath && cur.noteContent.get(noteId) === finalText) {
+              cur.markSaved(noteId);
+            }
           } catch { /* best-effort */ }
         });
       }
     };
-  }, [vaultPath, notePath, noteId]);
+  }, [vaultPath, notePath, noteId, writeWithConflictCheck]);
 
   // Mount & update sandboxed iframe when preview is visible
   const showPreview = mode === "preview" || mode === "split";

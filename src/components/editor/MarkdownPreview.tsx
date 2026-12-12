@@ -17,6 +17,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { getKatex, getLoadedKatex, onKatexLoad, getMermaid } from "@/lib/lazyRender";
 import { parseWikilinkTarget, resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
 import { isHtmlFenceLanguage, createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
+import { isHtmlFile } from "@/lib/fileTypes";
 
 function escapeAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -110,7 +111,7 @@ function isAbsoluteUrl(src: string): boolean {
  * Build a marked renderer that resolves vault-relative images/links.
  * Called once per buildHtml invocation so vaultPath is captured in closure.
  */
-function makeRenderer(vaultPath: string | null): InstanceType<typeof marked.Renderer> {
+function makeRenderer(vaultPath: string | null, htmlBlockIds?: Set<string>): InstanceType<typeof marked.Renderer> {
   const renderer = new marked.Renderer();
 
   // Standard markdown images: ![alt](src) or ![alt](src "title")
@@ -164,8 +165,14 @@ function makeRenderer(vaultPath: string | null): InstanceType<typeof marked.Rend
       highlighted = escapeHtml(text);
     }
 
+    let idAttr = "";
+    if (htmlBlockIds && isHtmlFenceLanguage(language)) {
+      const id = `html-fence-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      htmlBlockIds.add(id);
+      idAttr = ` id="${id}"`;
+    }
     const langAttr = language ? ` data-language="${escapeAttr(language)}"` : "";
-    return `<pre${langAttr}><code class="hljs${language ? ` language-${escapeAttr(language)}` : ""}">${highlighted}</code></pre>`;
+    return `<pre${idAttr}${langAttr}><code class="hljs${language ? ` language-${escapeAttr(language)}` : ""}">${highlighted}</code></pre>`;
   };
 
   return renderer;
@@ -176,11 +183,19 @@ function makeRenderer(vaultPath: string | null): InstanceType<typeof marked.Rend
 interface HtmlCacheEntry {
   html: string;
   excalidraw: Array<[string, string]>;
+  htmlEmbeds: Array<[string, string]>;
+  htmlBlocks: string[];
 }
 const HTML_CACHE_MAX = 30;
 const htmlCache = new Map<string, HtmlCacheEntry>();
 
-function buildHtml(content: string, vaultPath: string | null, excalidrawPlaceholders: Map<string, string>): string {
+function buildHtml(
+  content: string,
+  vaultPath: string | null,
+  excalidrawPlaceholders: Map<string, string>,
+  htmlEmbedPlaceholders: Map<string, string>,
+  htmlBlockPlaceholders: Set<string>,
+): string {
   const katexFlag = getLoadedKatex() ? "1" : "0";
   const cacheKey = `${vaultPath ?? ""}\0${katexFlag}\0${content}`;
   const cached = htmlCache.get(cacheKey);
@@ -191,10 +206,18 @@ function buildHtml(content: string, vaultPath: string | null, excalidrawPlacehol
     for (const [id, file] of cached.excalidraw) {
       excalidrawPlaceholders.set(id, file);
     }
+    for (const [id, file] of cached.htmlEmbeds) {
+      htmlEmbedPlaceholders.set(id, file);
+    }
+    for (const id of cached.htmlBlocks) {
+      htmlBlockPlaceholders.add(id);
+    }
     return cached.html;
   }
 
   const localExcalidraw = new Map<string, string>();
+  const localHtmlEmbeds = new Map<string, string>();
+  const localHtmlBlocks = new Set<string>();
 
   // Process math BEFORE markdown so code blocks aren't corrupted
   // First, extract code blocks/fences to protect them
@@ -237,10 +260,14 @@ function buildHtml(content: string, vaultPath: string | null, excalidrawPlacehol
   });
 
   // ─── HTML embeds ![[chart.html]] — process BEFORE generic wikilinks ──────
-  const HTML_EMBED_RE = /!\[\[([^\]\n|]+\.html?)(?:\|[^\]]*)?\]\]/gi;
-  processed = processed.replace(HTML_EMBED_RE, (_match, filename: string) => {
-    const label = filename.split("/").pop() ?? filename;
-    return `<div class="grimoire-html-embed-wrap" style="margin:0.8em 0;border:1px solid var(--overlay);border-radius:6px;overflow:hidden;"><div style="display:flex;align-items:center;justify-content:space-between;padding:4px 8px;background:var(--surface);border-bottom:1px solid var(--overlay);font-size:11px;color:var(--muted);"><span>🌐 ${escapeAttr(label)}</span><button type="button" data-html-open="${escapeAttr(filename)}" style="font-size:11px;padding:1px 8px;border-radius:4px;border:1px solid var(--overlay);background:var(--bg);color:var(--text);cursor:pointer;">Open HTML</button></div><div class="grimoire-html-embed-host" data-html-file="${escapeAttr(filename)}" style="padding:8px;font-size:12px;color:var(--muted);">Loading ${escapeAttr(label)}...</div></div>`;
+  const HTML_EMBED_RE = /!\[\[([^\]\n|]+\.html?)(?:\|([^\]]*))?\]\]/gi;
+  processed = processed.replace(HTML_EMBED_RE, (_match, rawFilename: string, alias?: string) => {
+    const filename = rawFilename.trim();
+    const id = `html-embed-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    htmlEmbedPlaceholders.set(id, filename);
+    localHtmlEmbeds.set(id, filename);
+    const label = alias?.trim() || (filename.split("/").pop() ?? filename);
+    return `<div class="grimoire-html-embed-wrap" style="margin:0.8em 0;border:1px solid var(--overlay);border-radius:6px;overflow:hidden;"><div style="display:flex;align-items:center;justify-content:space-between;padding:4px 8px;background:var(--surface);border-bottom:1px solid var(--overlay);font-size:11px;color:var(--muted);"><span>🌐 ${escapeAttr(label)}</span><button type="button" data-html-open="${escapeAttr(filename)}" style="font-size:11px;padding:1px 8px;border-radius:4px;border:1px solid var(--overlay);background:var(--bg);color:var(--text);cursor:pointer;">Open HTML</button></div><div id="${id}" class="grimoire-html-embed-host" style="padding:8px;font-size:12px;color:var(--muted);">Loading ${escapeAttr(label)}...</div></div>`;
   });
 
   // ─── Media embeds ![[file.ext]] — MUST run BEFORE generic [[wikilinks]] ──
@@ -330,8 +357,11 @@ function buildHtml(content: string, vaultPath: string | null, excalidrawPlacehol
   processed = processed.replace(/\x00CODE(\d+)\x00/g, (_, i) => codeBlocks[Number(i)]);
 
   // Use a vault-aware renderer so standard ![alt](filename.jpg) images also resolve correctly
-  const renderer = makeRenderer(vaultPath);
+  const renderer = makeRenderer(vaultPath, localHtmlBlocks);
   let html = marked.parse(processed, { async: false, renderer }) as string;
+  for (const id of localHtmlBlocks) {
+    htmlBlockPlaceholders.add(id);
+  }
 
   // Render callout admonitions (> [!info] Title ...) in Read mode
   html = html.replace(
@@ -358,7 +388,12 @@ function buildHtml(content: string, vaultPath: string | null, excalidrawPlacehol
 
   // Store in bounded LRU cache (skip caching notes with live embeds that depend on other notes)
   if (!content.includes("![[")) {
-    htmlCache.set(cacheKey, { html, excalidraw: Array.from(localExcalidraw.entries()) });
+    htmlCache.set(cacheKey, {
+      html,
+      excalidraw: Array.from(localExcalidraw.entries()),
+      htmlEmbeds: Array.from(localHtmlEmbeds.entries()),
+      htmlBlocks: Array.from(localHtmlBlocks),
+    });
     if (htmlCache.size > HTML_CACHE_MAX) {
       const oldestKey = htmlCache.keys().next().value;
       if (oldestKey !== undefined) htmlCache.delete(oldestKey);
@@ -379,6 +414,11 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
   const [katexReady, setKatexReady] = useState(!!getLoadedKatex());
   const excalidrawPlaceholders = useRef<Map<string, string>>(new Map());
   const excalidrawRoots = useRef<Map<string, Root>>(new Map());
+  const htmlEmbedPlaceholders = useRef<Map<string, string>>(new Map());
+  const htmlBlockPlaceholders = useRef<Set<string>>(new Set());
+  // Remember which fenced HTML blocks the user toggled to Source mode so
+  // theme / note-list updates do not unexpectedly remount their iframes.
+  const sourceModeBlocksRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (getLoadedKatex()) { setKatexReady(true); return; }
@@ -388,7 +428,20 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
   const segments = useMemo(() => segmentContent(content), [content]);
   const htmlParts = useMemo(() => {
     excalidrawPlaceholders.current.clear();
-    return segments.map((seg) => (seg.type === "markdown" ? buildHtml(seg.content, vaultPath, excalidrawPlaceholders.current) : null));
+    htmlEmbedPlaceholders.current.clear();
+    htmlBlockPlaceholders.current.clear();
+    sourceModeBlocksRef.current.clear();
+    return segments.map((seg) =>
+      seg.type === "markdown"
+        ? buildHtml(
+            seg.content,
+            vaultPath,
+            excalidrawPlaceholders.current,
+            htmlEmbedPlaceholders.current,
+            htmlBlockPlaceholders.current,
+          )
+        : null,
+    );
   // katexReady is intentionally included: triggers re-render when KaTeX loads asynchronously
   // eslint-disable-next-line react-hooks/exhaustive-deps -- katexReady triggers recompute when KaTeX loads
   }, [segments, vaultPath, katexReady]);
@@ -502,8 +555,11 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
     };
 
     // 1. Fenced ```html / ```html-preview / ```html-render blocks
-    const pres = container.querySelectorAll<HTMLElement>("pre[data-language]");
-    for (const pre of pres) {
+    // Only hydrate elements with parser-generated IDs so raw author DOM
+    // (<pre data-language="html">) cannot forge executable frames.
+    for (const blockId of htmlBlockPlaceholders.current) {
+      const pre = container.querySelector<HTMLElement>(`pre#${CSS.escape(blockId)}`);
+      if (!pre) continue;
       const lang = pre.dataset.language ?? "";
       if (!isHtmlFenceLanguage(lang)) continue;
       if (pre.dataset.htmlRendered === "true") continue;
@@ -533,7 +589,6 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
       label.textContent = "🌐 HTML Preview";
       const toggleBtn = document.createElement("button");
       toggleBtn.type = "button";
-      toggleBtn.textContent = "Source";
       toggleBtn.style.fontSize = "11px";
       toggleBtn.style.padding = "1px 8px";
       toggleBtn.style.borderRadius = "4px";
@@ -567,8 +622,6 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
         previewBox.innerHTML = "";
       };
 
-      mountPreview();
-
       const prevDisplay = pre.style.display;
       const prevMargin = pre.style.margin;
       const prevRadius = pre.style.borderRadius;
@@ -578,21 +631,34 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
       wrap.appendChild(bar);
       wrap.appendChild(previewBox);
       wrap.appendChild(pre);
-      pre.style.display = "none";
       pre.style.margin = "0";
       pre.style.borderRadius = "0";
       pre.style.border = "none";
 
-      let showingPreview = true;
+      // Preserve the user's Source/Preview selection across theme or note-list updates
+      let showingPreview = !sourceModeBlocksRef.current.has(blockId);
+      if (showingPreview) {
+        mountPreview();
+        previewBox.style.display = "block";
+        pre.style.display = "none";
+        toggleBtn.textContent = "Source";
+      } else {
+        previewBox.style.display = "none";
+        pre.style.display = "block";
+        toggleBtn.textContent = "Preview";
+      }
+
       toggleBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         showingPreview = !showingPreview;
         if (showingPreview) {
+          sourceModeBlocksRef.current.delete(blockId);
           mountPreview();
           previewBox.style.display = "block";
           pre.style.display = "none";
           toggleBtn.textContent = "Source";
         } else {
+          sourceModeBlocksRef.current.add(blockId);
           unmountPreview();
           previewBox.style.display = "none";
           pre.style.display = "block";
@@ -614,14 +680,21 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
       });
     }
 
-    // 2. ![[chart.html]] file embeds
-    const embedHosts = container.querySelectorAll<HTMLElement>(".grimoire-html-embed-host[data-html-file]");
-    if (vaultPath && embedHosts.length > 0) {
-      for (const host of embedHosts) {
-        const filename = host.dataset.htmlFile ?? "";
-        if (!filename) continue;
+    // 2. ![[chart.html]] file embeds — hydrate ONLY parser-generated placeholder IDs
+    if (vaultPath && htmlEmbedPlaceholders.current.size > 0) {
+      for (const [embedId, filename] of htmlEmbedPlaceholders.current) {
+        const host = container.querySelector<HTMLElement>(`#${CSS.escape(embedId)}`);
+        if (!host || !filename) continue;
         const match = resolveHtmlNote(filename);
         const targetPath = match ? match.path : filename;
+        // Defense-in-depth: never read or render non-HTML files as executable HTML
+        if (!isHtmlFile(targetPath)) {
+          host.textContent = `Unsupported HTML embed target: ${filename}`;
+          continue;
+        }
+        cleanups.push(() => {
+          host.textContent = "";
+        });
         void invoke<string>("read_file", { vault: vaultPath, path: targetPath })
           .then((htmlText) => {
             if (cancelled || !host.isConnected) return;
@@ -677,7 +750,7 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
         e.preventDefault();
         e.stopPropagation();
         const filename = htmlOpenBtn.getAttribute("data-html-open") ?? "";
-        if (filename) {
+        if (filename && isHtmlFile(filename)) {
           const lower = filename.toLowerCase();
           const match =
             notes.find((n) => n.path.toLowerCase() === lower) ??

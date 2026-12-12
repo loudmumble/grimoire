@@ -129,6 +129,7 @@ const FileRecoveryModal = React.lazy(() => import("@/components/ui/FileRecoveryM
 const QuickCaptureModal = React.lazy(() => import("@/components/ui/QuickCaptureModal"));
 
 import { isCustomViewerFile, isHtmlFile } from "@/lib/fileTypes";
+import { enqueueHtmlWrite } from "@/lib/htmlWriteQueue";
 import FileDrop from "@/components/editor/FileDrop";
 import FrontmatterEditor from "@/components/editor/FrontmatterEditor";
 import RightSidebar from "@/components/layout/RightSidebar";
@@ -598,13 +599,18 @@ function App() {
 
       const currentEffectiveNoteId = state.activeTabId ?? state.activeNoteId;
 
+      const saveForClose = (vault: string, filePath: string, contentToSave: string) =>
+        isHtmlFile(filePath)
+          ? enqueueHtmlWrite(vault, filePath, () => writeNote(vault, filePath, contentToSave))
+          : writeNote(vault, filePath, contentToSave);
+
       if (vp && currentEffectiveNoteId) {
         const note = state.notes.find((n) => n.id === currentEffectiveNoteId);
         if (note && state.loadedNoteIds.has(currentEffectiveNoteId)) {
           // "" is a valid save; a missing entry means the text was never loaded.
           const contentToSave = state.noteContent.get(currentEffectiveNoteId);
-          if (contentToSave !== undefined) {
-            saves.push(writeNote(vp, note.path, contentToSave));
+          if (contentToSave !== undefined && (!isHtmlFile(note.path) || state.unsavedNoteIds.has(currentEffectiveNoteId))) {
+            saves.push(saveForClose(vp, note.path, contentToSave));
           }
           savedIds.add(currentEffectiveNoteId);
         }
@@ -617,7 +623,7 @@ function App() {
           const note = state.notes.find((n) => n.id === noteId);
           const content = state.noteContent.get(noteId);
           if (note && content !== undefined && state.loadedNoteIds.has(noteId)) {
-            saves.push(writeNote(vp, note.path, content));
+            saves.push(saveForClose(vp, note.path, content));
           }
         }
       }
@@ -851,7 +857,11 @@ function App() {
   const createNewHtmlVisual = useCallback(() => {
     const vp = useStore.getState().vaultPath;
     if (!vp) return;
-    const name = `Visual ${new Date().toISOString().slice(0, 10)}-${Date.now().toString(36).slice(-4)}.html`;
+    const suffix =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID().slice(0, 8)
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const name = `Visual ${new Date().toISOString().slice(0, 10)}-${suffix}.html`;
     const initial = `<!DOCTYPE html>
 <html>
 <head>
@@ -892,7 +902,7 @@ function App() {
 </body>
 </html>
 `;
-    void invoke("write_file", { vault: vp, path: name, content: initial }).then(() => {
+    void invoke("create_file_exclusive", { vault: vp, path: name, content: initial }).then(() => {
       if (useStore.getState().vaultPath !== vp) return;
       const now = Date.now();
       useStore.getState().addNote({
@@ -906,6 +916,9 @@ function App() {
         tags: [],
       });
       useStore.getState().navigateToNote(name);
+    }).catch((err) => {
+      console.error("Failed to create HTML visual:", err);
+      addToastRef.current?.(`Could not create HTML visual: ${err instanceof Error ? err.message : String(err)}`, "error", 6000);
     });
   }, []);
 
