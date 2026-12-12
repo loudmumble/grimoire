@@ -72,10 +72,10 @@ describe("buildSandboxedHtmlDocument", () => {
     expect(doc).toContain('src="blob:mock-3"');
   });
 
-  it("binds body window-forwarded events like onload on window while keeping element handlers on elements", () => {
+  it("binds body window-forwarded events like onload and onerror in isolated scripts while keeping element handlers on elements", () => {
     const scripts: string[] = [];
     const doc = buildSandboxedHtmlDocument(
-      '<!DOCTYPE html><html><head><title>T</title></head><body onload="initApp()" onclick=bodyClick()><button onclick="btnClick(&apos;a&gt;b&apos;)">Go</button></body></html>',
+      '<!DOCTYPE html><html><head><title>T</title></head><body onload="initApp()" onerror="return handleErr(event, source, lineno)" onclick=bodyClick()><button onclick="btnClick(&apos;a&gt;b&apos;)">Go</button></body></html>',
       {
         frameId: "frame-win",
         themeVars: {},
@@ -86,13 +86,23 @@ describe("buildSandboxedHtmlDocument", () => {
       },
     );
 
-    const binder = scripts.find((s) => !s.includes("grimoire-html-resize") && s.includes("addEventListener"));
-    expect(binder).toBeDefined();
-    expect(binder).toContain('window.addEventListener("load"');
-    expect(binder).toContain("initApp()");
-    expect(binder).toContain("bodyClick()");
-    expect(binder).toContain("btnClick('a>b')");
+    const binders = scripts.filter((s) => !s.includes("grimoire-html-resize") && s.includes("addEventListener"));
+    // Each inline handler compiles in its own isolated script unit
+    expect(binders.length).toBe(4);
+    expect(binders.some((s) => s.includes('window.addEventListener("load"') && s.includes("initApp()"))).toBe(true);
+    expect(
+      binders.some(
+        (s) =>
+          s.includes('window.addEventListener("error"') &&
+          s.includes("event.message,event.filename,event.lineno,event.colno,event.error") &&
+          s.includes("if(res===true)event.preventDefault()") &&
+          s.includes("handleErr(event, source, lineno)"),
+      ),
+    ).toBe(true);
+    expect(binders.some((s) => s.includes("bodyClick()"))).toBe(true);
+    expect(binders.some((s) => s.includes("btnClick('a>b')"))).toBe(true);
     expect(doc).not.toContain("onload=");
+    expect(doc).not.toContain("onerror=");
     expect(doc).not.toContain("onclick=");
   });
 
@@ -125,17 +135,27 @@ describe("buildSandboxedHtmlDocument", () => {
 });
 
 describe("htmlWriteQueue", () => {
-  it("commits writes to the same vault+path in strict submission order", async () => {
+  it("commits writes to the same vault+path in strict submission order and blocks barrier until done", async () => {
     const order: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
     const p1 = enqueueHtmlWrite("/vault", "chart.html", async () => {
-      await new Promise((r) => setTimeout(r, 25));
+      await firstGate;
       order.push("first");
     });
     const p2 = enqueueHtmlWrite("/vault", "chart.html", async () => {
       order.push("second");
     });
-    await awaitPendingHtmlWrites("/vault", "chart.html");
-    await Promise.all([p1, p2]);
+
+    const barrier = awaitPendingHtmlWrites("/vault", "chart.html");
+    expect(order).toEqual([]);
+    releaseFirst();
+    await barrier;
+    // Assert immediately after the barrier resolves, before joining p1/p2
     expect(order).toEqual(["first", "second"]);
+    await Promise.all([p1, p2]);
   });
 });

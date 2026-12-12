@@ -220,9 +220,20 @@ function buildHtml(
   const localHtmlBlocks = new Set<string>();
 
   // Process math BEFORE markdown so code blocks aren't corrupted
-  // First, extract code blocks/fences to protect them
+  // First, extract fenced code blocks (backtick or tilde fences of 3+ chars,
+  // matching closing fence of same char with >= opening length, or EOF)
+  // so highlight (==...==) and math substitutions never corrupt code/HTML fences.
   const codeBlocks: string[] = [];
-  let processed = content.replace(/```[\s\S]*?```/g, (match) => {
+  let processed = content.replace(
+    /(^|\n)([ \t]{0,3})(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)(?:\n[ \t]{0,3}\3+[ \t]*(?=\n|$)|$)/g,
+    (match, lead: string) => {
+      const fenceBlock = lead ? match.slice(lead.length) : match;
+      codeBlocks.push(fenceBlock);
+      return `${lead}\x00CODE${codeBlocks.length - 1}\x00`;
+    },
+  );
+  // Also protect any single-line ```...``` blocks
+  processed = processed.replace(/```[^`\n]+```/g, (match) => {
     codeBlocks.push(match);
     return `\x00CODE${codeBlocks.length - 1}\x00`;
   });
@@ -695,7 +706,11 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
         cleanups.push(() => {
           host.textContent = "";
         });
-        void invoke<string>("read_file", { vault: vaultPath, path: targetPath })
+        void invoke<string>("read_file", {
+          vault: vaultPath,
+          path: targetPath,
+          expectedExtensions: [".html", ".htm"],
+        })
           .then((htmlText) => {
             if (cancelled || !host.isConnected) return;
             host.textContent = "";

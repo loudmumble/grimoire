@@ -1,4 +1,4 @@
-import { app, BrowserWindow, protocol, net, Menu, ipcMain, globalShortcut } from "electron";
+import { app, BrowserWindow, protocol, net, Menu, ipcMain, globalShortcut, webContents } from "electron";
 import * as fs from "fs";
 import * as path from "path";
 import * as url from "url";
@@ -294,7 +294,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle("html-sandbox:register", (event, args: { id: string; html: string }) => {
     if (!args || typeof args.id !== "string" || typeof args.html !== "string") return false;
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(args.id)) return false;
+    if (!/^[a-zA-Z0-9_-]{16,80}$/.test(args.id)) return false;
     const ownerId = event.sender.id;
     const existing = sandboxFrames.get(args.id);
     if (existing && existing.ownerId !== ownerId) {
@@ -335,9 +335,21 @@ app.whenReady().then(() => {
   });
 
   protocol.handle("grimoire-sandbox", (request) => {
+    // Only serve sandboxed HTML documents to iframe navigations; block direct
+    // fetch/XHR or top-level navigations. Combined with 128-bit CSPRNG frame IDs
+    // and live-owner verification, each URL acts as a short-lived iframe capability.
+    const dest = request.headers.get("sec-fetch-dest");
+    if (dest && dest !== "iframe") {
+      return new Response("Forbidden", { status: 403 });
+    }
     const clean = request.url.replace("grimoire-sandbox://frame/", "").split(/[?#]/)[0];
     const entry = sandboxFrames.get(clean);
     if (entry === undefined) {
+      return new Response("Not Found", { status: 404 });
+    }
+    const owner = webContents.fromId(entry.ownerId);
+    if (!owner || owner.isDestroyed()) {
+      sandboxFrames.delete(clean);
       return new Response("Not Found", { status: 404 });
     }
     return new Response(entry.html, {

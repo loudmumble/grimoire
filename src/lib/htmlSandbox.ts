@@ -109,18 +109,22 @@ function decodeHtmlAttr(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
-function buildHandlerBinderCode(
-  bindings: Array<{ target: "window" | string; event: string; code: string }>,
-): string {
-  const lines = bindings.map((b) => {
-    const ev = JSON.stringify(b.event);
-    if (b.target === "window") {
-      return `window.addEventListener(${ev},function(event){var res=(function(event){\n${b.code}\n}).call(window,event);if(res===false)event.preventDefault();});`;
+interface InlineHandlerBinding {
+  target: "window" | string;
+  event: string;
+  code: string;
+}
+
+function buildSingleHandlerBinderCode(b: InlineHandlerBinding): string {
+  const ev = JSON.stringify(b.event);
+  if (b.target === "window") {
+    if (b.event === "error") {
+      return `(function(){window.addEventListener("error",function(event){var res=(function(event,source,lineno,colno,error){\n${b.code}\n}).call(window,event.message,event.filename,event.lineno,event.colno,event.error);if(res===true)event.preventDefault();});})();`;
     }
-    const sel = JSON.stringify(`[${b.target}="1"]`);
-    return `document.querySelectorAll(${sel}).forEach(function(el){el.addEventListener(${ev},function(event){var res=(function(event){\n${b.code}\n}).call(el,event);if(res===false)event.preventDefault();});});`;
-  });
-  return `(function(){\n${lines.join("\n")}\n})();`;
+    return `(function(){window.addEventListener(${ev},function(event){var res=(function(event){\n${b.code}\n}).call(window,event);if(res===false)event.preventDefault();});})();`;
+  }
+  const sel = JSON.stringify(`[${b.target}="1"]`);
+  return `(function(){document.querySelectorAll(${sel}).forEach(function(el){el.addEventListener(${ev},function(event){var res=(function(event){\n${b.code}\n}).call(el,event);if(res===false)event.preventDefault();});});})();`;
 }
 
 function externalizeViaRegexFallback(
@@ -128,7 +132,7 @@ function externalizeViaRegexFallback(
   createScriptUrl: (code: string) => string,
 ): { html: string; handlerScriptTag: string } {
   let processed = html.replace(INLINE_SCRIPT_RE, (full, attrs: string, code: string) => {
-    if (/\bsrc\s*=/i.test(attrs)) return full;
+    if (/\b(?:src|href|xlink:href)\s*=/i.test(attrs)) return full;
     const typeMatch = attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i);
     if (typeMatch) {
       const t = typeMatch[1].toLowerCase();
@@ -146,7 +150,7 @@ function externalizeViaRegexFallback(
     return `<!--__GRIMOIRE_STYLE_${styleBlocks.length - 1}__-->`;
   });
 
-  const bindings: Array<{ target: "window" | string; event: string; code: string }> = [];
+  const bindings: InlineHandlerBinding[] = [];
   let handlerIdx = 0;
 
   processed = processed.replace(INLINE_HANDLER_TAG_RE, (full, tagName: string, attrs: string, selfClose: string) => {
@@ -181,10 +185,13 @@ function externalizeViaRegexFallback(
   if (bindings.length === 0) {
     return { html: processed, handlerScriptTag: "" };
   }
-  const binderUrl = createScriptUrl(buildHandlerBinderCode(bindings));
+  const tags = bindings.map((b) => {
+    const binderUrl = createScriptUrl(buildSingleHandlerBinderCode(b));
+    return `<script data-grimoire-sandbox-handlers src="${binderUrl}"></script>`;
+  });
   return {
     html: processed,
-    handlerScriptTag: `<script data-grimoire-sandbox-handlers src="${binderUrl}"></script>`,
+    handlerScriptTag: tags.join("\n"),
   };
 }
 
@@ -288,9 +295,18 @@ svg, canvas, img { max-width: 100%; }`;
 
     if (opts.createScriptUrl) {
       // Externalize inline <script> elements and inline on* event-handler attributes
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      const XLINK_NS = "http://www.w3.org/1999/xlink";
       const scripts = Array.from(parsed.querySelectorAll("script"));
       for (const sc of scripts) {
-        if (sc.hasAttribute("src")) continue;
+        const isSvgScript = sc.namespaceURI === SVG_NS;
+        if (
+          isSvgScript
+            ? sc.hasAttribute("href") || sc.hasAttributeNS(XLINK_NS, "href")
+            : sc.hasAttribute("src")
+        ) {
+          continue;
+        }
         const t = (sc.getAttribute("type") ?? "").trim().toLowerCase();
         if (t && t !== "text/javascript" && t !== "application/javascript" && t !== "module") continue;
         const code = sc.textContent ?? "";
@@ -299,10 +315,10 @@ svg, canvas, img { max-width: 100%; }`;
           continue;
         }
         sc.textContent = "";
-        sc.setAttribute("src", opts.createScriptUrl(code));
+        sc.setAttribute(isSvgScript ? "href" : "src", opts.createScriptUrl(code));
       }
 
-      const bindings: Array<{ target: "window" | string; event: string; code: string }> = [];
+      const bindings: InlineHandlerBinding[] = [];
       let handlerIdx = 0;
       const allEls = Array.from(parsed.querySelectorAll("*"));
       for (const el of allEls) {
@@ -327,10 +343,12 @@ svg, canvas, img { max-width: 100%; }`;
       }
 
       if (bindings.length > 0 && parsed.body) {
-        const binderEl = parsed.createElement("script");
-        binderEl.setAttribute("data-grimoire-sandbox-handlers", "");
-        binderEl.setAttribute("src", opts.createScriptUrl(buildHandlerBinderCode(bindings)));
-        parsed.body.appendChild(binderEl);
+        for (const b of bindings) {
+          const binderEl = parsed.createElement("script");
+          binderEl.setAttribute("data-grimoire-sandbox-handlers", "");
+          binderEl.setAttribute("src", opts.createScriptUrl(buildSingleHandlerBinderCode(b)));
+          parsed.body.appendChild(binderEl);
+        }
       }
     }
 
@@ -413,6 +431,21 @@ export interface SandboxedIframeOptions {
 
 let frameCounter = 0;
 
+function generateSandboxFrameId(): string {
+  if (typeof crypto !== "undefined") {
+    if (typeof crypto.randomUUID === "function") {
+      return `grimoire-html-${crypto.randomUUID().replace(/-/g, "")}`;
+    }
+    if (typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      return `grimoire-html-${hex}`;
+    }
+  }
+  return `grimoire-html-${++frameCounter}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function getElectronInvoke(): ((ch: string, args: unknown) => Promise<unknown>) | null {
   if (typeof window === "undefined") return null;
   const api = (window as unknown as { electronAPI?: { invoke?: (ch: string, args: unknown) => Promise<unknown> } }).electronAPI;
@@ -426,7 +459,7 @@ export function createSandboxedHtmlIframe(
   const minHeight = opts.minHeight ?? 60;
   const maxHeight = opts.maxHeight ?? 1400;
   const autoResize = opts.autoResize ?? !opts.fixedHeight;
-  const frameId = `grimoire-html-${++frameCounter}-${Math.random().toString(36).slice(2, 10)}`;
+  const frameId = generateSandboxFrameId();
 
   const iframe = document.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-scripts");

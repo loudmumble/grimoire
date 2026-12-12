@@ -129,7 +129,13 @@ const FileRecoveryModal = React.lazy(() => import("@/components/ui/FileRecoveryM
 const QuickCaptureModal = React.lazy(() => import("@/components/ui/QuickCaptureModal"));
 
 import { isCustomViewerFile, isHtmlFile } from "@/lib/fileTypes";
-import { enqueueHtmlWrite } from "@/lib/htmlWriteQueue";
+import {
+  enqueueHtmlWrite,
+  writeHtmlWithConflictCheck,
+  cancelHtmlViewerTimers,
+  bumpHtmlWriteEpoch,
+  setHtmlBaseline,
+} from "@/lib/htmlWriteQueue";
 import FileDrop from "@/components/editor/FileDrop";
 import FrontmatterEditor from "@/components/editor/FrontmatterEditor";
 import RightSidebar from "@/components/layout/RightSidebar";
@@ -601,7 +607,11 @@ function App() {
 
       const saveForClose = (vault: string, filePath: string, contentToSave: string) =>
         isHtmlFile(filePath)
-          ? enqueueHtmlWrite(vault, filePath, () => writeNote(vault, filePath, contentToSave))
+          ? enqueueHtmlWrite(vault, filePath, async () => {
+              await writeHtmlWithConflictCheck(vault, filePath, contentToSave);
+              lastSelfWriteTime.current = Date.now();
+              lastWrittenContent.set(filePath, contentToSave);
+            })
           : writeNote(vault, filePath, contentToSave);
 
       if (vp && currentEffectiveNoteId) {
@@ -1362,7 +1372,7 @@ function App() {
     }
   }
 
-  function selectVault(path: string, name: string) {
+  async function selectVault(path: string, name: string) {
     const st = useStore.getState();
     if (!isMobile && st.openVaultsInNewWindow && st.vaultPath && path !== st.vaultPath) {
       st.addRecentVault(path, name);
@@ -1372,6 +1382,41 @@ function App() {
         addToastRef.current?.(`Couldn't open new window: ${err instanceof Error ? err.message : String(err)}`, "error", 5000);
       });
       return;
+    }
+    // Settle departing unsaved HTML drafts before switching vaults so they are
+    // not dropped on HtmlViewer unmount or overwritten by a same-ID note in the new vault.
+    if (st.vaultPath && path !== st.vaultPath) {
+      const departingVault = st.vaultPath;
+      const htmlFlushes: Promise<void>[] = [];
+      for (const noteId of st.unsavedNoteIds) {
+        if (st.readOnlyNoteIds.includes(noteId)) continue;
+        const note = st.notes.find((n) => n.id === noteId);
+        const draft = st.noteContent.get(noteId);
+        if (note && isHtmlFile(note.path) && draft !== undefined) {
+          cancelHtmlViewerTimers(departingVault, note.path);
+          htmlFlushes.push(
+            enqueueHtmlWrite(departingVault, note.path, async () => {
+              await writeHtmlWithConflictCheck(departingVault, note.path, draft);
+              const cur = useStore.getState();
+              if (cur.vaultPath === departingVault && cur.noteContent.get(noteId) === draft) {
+                cur.markSaved(noteId);
+              }
+            }),
+          );
+        }
+      }
+      if (htmlFlushes.length > 0) {
+        try {
+          await Promise.all(htmlFlushes);
+        } catch (err) {
+          addToastRef.current?.(
+            `Could not save HTML draft before switching vaults: ${err instanceof Error ? err.message : String(err)}`,
+            "error",
+            5000,
+          );
+          return;
+        }
+      }
     }
     if (path === st.vaultPath) {
       setVaultLoadNonce((n) => n + 1);
@@ -2855,17 +2900,29 @@ function App() {
             const vp = useStore.getState().vaultPath;
             if (!vp) return;
             try {
+              const writeResolved = async (resolvedContent: string) => {
+                if (isHtmlFile(target.notePath)) {
+                  cancelHtmlViewerTimers(vp, target.notePath);
+                  bumpHtmlWriteEpoch(vp, target.notePath);
+                  await enqueueHtmlWrite(vp, target.notePath, async () => {
+                    await writeNote(vp, target.notePath, resolvedContent);
+                    setHtmlBaseline(vp, target.notePath, resolvedContent);
+                  });
+                } else {
+                  await writeNote(vp, target.notePath, resolvedContent);
+                }
+              };
               if (choice === "theirs") {
-                await writeNote(vp, target.notePath, target.remoteContent);
+                await writeResolved(target.remoteContent);
                 useStore.getState().forceSetNoteContent(target.noteId, target.remoteContent);
-                useStore.getState().bumpExternalVersion(target.noteId);
                 useStore.getState().markSaved(target.noteId);
+                useStore.getState().bumpExternalVersion(target.noteId);
               } else if (choice === "both") {
                 const merged = `${target.localContent.trimEnd()}\n\n---\n\n${target.remoteContent.trimStart()}`;
-                await writeNote(vp, target.notePath, merged);
+                await writeResolved(merged);
                 useStore.getState().forceSetNoteContent(target.noteId, merged);
-                useStore.getState().bumpExternalVersion(target.noteId);
                 useStore.getState().markSaved(target.noteId);
+                useStore.getState().bumpExternalVersion(target.noteId);
               }
               await invoke("delete_file", { vault: vp, path: target.conflictPath }).catch(() => { /* best-effort */ });
               useStore.getState().deleteNote(target.conflictPath);

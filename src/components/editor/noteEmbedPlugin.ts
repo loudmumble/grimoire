@@ -8,7 +8,7 @@ import { isHtmlFile } from "@/lib/fileTypes";
 import { createSandboxedHtmlIframe } from "@/lib/htmlSandbox";
 import { invoke } from "@/lib/bridge";
 
-const NOTE_EMBED_RE = /!\[\[([^\]#\n]+)(?:#([^\]\n]*))?\]\]/g;
+const NOTE_EMBED_RE = /!\[\[([^\]\n]+)\]\]/g;
 const MEDIA_EXT_RE = /\.(png|jpe?g|gif|svg|webp|bmp|ico|avif|tiff?|mp4|mkv|avi|mov|webm|flv|mp3|wav|ogg|flac|aac|m4a|wma|pdf|excalidraw|canvas)$/i;
 const NOTE_EMBED_KEY = new PluginKey<{ decos: DecorationSet; enabled: boolean }>("grimoire-note-embeds");
 
@@ -25,9 +25,8 @@ function findNoteByRef(notes: Note[], target: string): Note | undefined {
   const lower = target.toLowerCase();
   if (isHtmlFile(target)) {
     return (
-      notes.find((n) => n.path.toLowerCase() === lower) ??
-      notes.find((n) => n.path.toLowerCase().endsWith("/" + lower)) ??
-      notes.find((n) => n.title.toLowerCase() === lower)
+      notes.find((n) => isHtmlFile(n.path) && n.path.toLowerCase() === lower) ??
+      notes.find((n) => isHtmlFile(n.path) && n.path.toLowerCase().endsWith("/" + lower))
     );
   }
   const withMd = lower.endsWith(".md") ? lower : `${lower}.md`;
@@ -52,18 +51,19 @@ function buildDecorations(doc: Node, notes: Note[], enabled: boolean): Decoratio
     NOTE_EMBED_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = NOTE_EMBED_RE.exec(node.text)) !== null) {
-      const rawTarget = match[1].trim();
-      const pipeIdx = rawTarget.indexOf("|");
-      const title = (pipeIdx >= 0 ? rawTarget.slice(0, pipeIdx) : rawTarget).trim();
-      const alias = pipeIdx >= 0 ? rawTarget.slice(pipeIdx + 1).trim() : null;
-      const frag = match[2]?.trim() ?? null;
+      const fullRef = match[1].trim();
+      const pipeIdx = fullRef.indexOf("|");
+      const targetPart = (pipeIdx >= 0 ? fullRef.slice(0, pipeIdx) : fullRef).trim();
+      const alias = pipeIdx >= 0 ? fullRef.slice(pipeIdx + 1).trim() || null : null;
+      const hashIdx = targetPart.indexOf("#");
+      const title = (hashIdx >= 0 ? targetPart.slice(0, hashIdx) : targetPart).trim();
+      const frag = hashIdx >= 0 ? targetPart.slice(hashIdx + 1).trim() || null : null;
       if (!title || MEDIA_EXT_RE.test(title)) continue;
 
       const from = pos + match.index;
       const to = from + match[0].length;
       const linkedNote = findNoteByRef(notes, title);
-      const labelBase = alias || title;
-      const displayTitle = frag ? labelBase + " \u203a " + frag : labelBase;
+      const displayTitle = alias ?? (frag ? title + " \u203a " + frag : title);
 
       const capturedNote = linkedNote;
       const capturedFrag = frag;
@@ -93,7 +93,11 @@ function buildDecorations(doc: Node, notes: Note[], enabled: boolean): Decoratio
             card.appendChild(body);
             const vp = useStore.getState().vaultPath;
             if (vp) {
-              void invoke<string>("read_file", { vault: vp, path: capturedNote.path })
+              void invoke<string>("read_file", {
+                vault: vp,
+                path: capturedNote.path,
+                expectedExtensions: [".html", ".htm"],
+              })
                 .then((htmlText) => {
                   if (!body.isConnected) return;
                   body.textContent = "";

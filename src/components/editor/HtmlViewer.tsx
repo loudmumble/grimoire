@@ -3,20 +3,20 @@ import { Code2, Columns2, Eye, RefreshCw, Save } from "lucide-react";
 import { useStore } from "@/store";
 import { invoke, getBridge } from "@/lib/bridge";
 import { createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
-import { enqueueHtmlWrite, awaitPendingHtmlWrites } from "@/lib/htmlWriteQueue";
+import {
+  enqueueHtmlWrite,
+  awaitPendingHtmlWrites,
+  writeHtmlWithConflictCheck,
+  setHtmlBaseline,
+  getHtmlWriteEpoch,
+  registerHtmlViewerCancel,
+} from "@/lib/htmlWriteQueue";
 
 interface HtmlViewerProps {
   noteId: string;
 }
 
 type ViewMode = "preview" | "split" | "source";
-
-function buildHtmlConflictPath(notePath: string): string {
-  const dot = notePath.lastIndexOf(".");
-  const stem = dot > 0 ? notePath.slice(0, dot) : notePath;
-  const ext = dot > 0 ? notePath.slice(dot) : ".html";
-  return `${stem}.conflict-${Date.now()}${ext}`;
-}
 
 export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   const vaultPath = useStore((s) => s.vaultPath);
@@ -43,7 +43,6 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadGenRef = useRef(0);
   const latestSourceRef = useRef("");
-  const lastDiskContentRef = useRef<string | null>(null);
   const revisionRef = useRef(0);
   const savedRevisionRef = useRef(0);
 
@@ -56,11 +55,34 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
       // Wait for any in-flight write for this path (e.g. from a quick close/reopen)
       await awaitPendingHtmlWrites(vaultPath, notePath);
       if (gen !== loadGenRef.current) return;
-      const raw = await invoke<string>("read_file", { vault: vaultPath, path: notePath });
+
+      // If a still-dirty draft exists for this exact vault and note (e.g. a prior
+      // save failed or auto-save was off), restore it without marking it saved.
+      const stAfterQueue = useStore.getState();
+      if (
+        stAfterQueue.vaultPath === vaultPath &&
+        stAfterQueue.unsavedNoteIds.has(noteId) &&
+        stAfterQueue.noteContent.has(noteId)
+      ) {
+        const draft = stAfterQueue.noteContent.get(noteId)!;
+        latestSourceRef.current = draft;
+        setSource(draft);
+        revisionRef.current = Math.max(revisionRef.current, savedRevisionRef.current + 1);
+        setHasUnsaved(true);
+        setLoadState("ready");
+        return;
+      }
+
+      const raw = await invoke<string>("read_file", {
+        vault: vaultPath,
+        path: notePath,
+        expectedExtensions: [".html", ".htm"],
+      });
       if (gen !== loadGenRef.current) return;
       latestSourceRef.current = raw;
-      lastDiskContentRef.current = raw;
+      setHtmlBaseline(vaultPath, notePath, raw);
       setSource(raw);
+      savedRevisionRef.current = revisionRef.current;
       if (useStore.getState().vaultPath === vaultPath) {
         useStore.getState().forceSetNoteContent(noteId, raw);
         useStore.getState().markSaved(noteId);
@@ -88,42 +110,22 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
       initialExternalRef.current = false;
       return;
     }
-    if (savedRevisionRef.current < revisionRef.current) return;
+    const st = useStore.getState();
+    // Allow reload if local buffer is clean OR conflict resolution cleared the unsaved flag
+    if (savedRevisionRef.current < revisionRef.current && st.unsavedNoteIds.has(noteId)) return;
     void loadHtml();
-  }, [externalVersion, loadHtml]);
-
-  const writeWithConflictCheck = useCallback(
-    async (vp: string, pathToWrite: string, text: string) => {
-      const baseline = lastDiskContentRef.current;
-      if (baseline !== null) {
-        try {
-          const onDisk = await invoke<string>("read_file", { vault: vp, path: pathToWrite });
-          if (onDisk !== baseline && onDisk !== text) {
-            // External writer modified the file while local buffer was dirty;
-            // preserve the competing version in a conflict sidecar before saving.
-            const conflictPath = buildHtmlConflictPath(pathToWrite);
-            await invoke("create_file_exclusive", {
-              vault: vp,
-              path: conflictPath,
-              content: onDisk,
-            }).catch(() => { /* best-effort backup */ });
-          }
-        } catch {
-          // File may not exist yet or cannot be read — proceed with write
-        }
-      }
-      await invoke("write_file", { vault: vp, path: pathToWrite, content: text });
-      lastDiskContentRef.current = text;
-    },
-    [],
-  );
+  }, [externalVersion, loadHtml, noteId]);
 
   const flushSave = useCallback(
-    async (text: string, targetRev: number) => {
+    async (text: string, targetRev: number, expectedEpoch?: number) => {
       if (!vaultPath || !notePath || useStore.getState().readOnlyNoteIds.includes(noteId)) return;
+      const epoch = expectedEpoch ?? getHtmlWriteEpoch(vaultPath, notePath);
       await enqueueHtmlWrite(vaultPath, notePath, async () => {
         try {
-          await writeWithConflictCheck(vaultPath, notePath, text);
+          const { skipped } = await writeHtmlWithConflictCheck(vaultPath, notePath, text, {
+            expectedEpoch: epoch,
+          });
+          if (skipped) return;
           if (targetRev > savedRevisionRef.current) {
             savedRevisionRef.current = targetRev;
           }
@@ -140,7 +142,7 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
         }
       });
     },
-    [vaultPath, notePath, noteId, writeWithConflictCheck],
+    [vaultPath, notePath, noteId],
   );
 
   const scheduleSave = useCallback(
@@ -151,22 +153,34 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
       useStore.getState().forceSetNoteContent(noteId, nextText);
       useStore.getState().markUnsaved(noteId);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      if (!autoSaveEnabled) return;
-      const delayMs = Math.max(400, (autoSaveInterval || 1) * 1000);
+      if (!autoSaveEnabled || !vaultPath || !notePath) return;
+      const scheduledEpoch = getHtmlWriteEpoch(vaultPath, notePath);
+      const delayMs = Math.max(400, autoSaveInterval || 1000);
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null;
-        void flushSave(nextText, rev);
+        void flushSave(nextText, rev, scheduledEpoch);
       }, delayMs);
     },
-    [flushSave, noteId, autoSaveEnabled, autoSaveInterval],
+    [flushSave, noteId, autoSaveEnabled, autoSaveInterval, vaultPath, notePath],
   );
 
-  // Flush pending edits on unmount through the same shared per-path write queue
+  // Register timer-cancel hook (used by conflict resolution & vault switches)
+  // and flush pending edits on unmount through the shared per-path write queue.
   useEffect(() => {
     const revRef = revisionRef;
     const savedRef = savedRevisionRef;
     const srcRef = latestSourceRef;
+    const unregisterCancel =
+      vaultPath && notePath
+        ? registerHtmlViewerCancel(vaultPath, notePath, () => {
+            if (saveTimerRef.current) {
+              clearTimeout(saveTimerRef.current);
+              saveTimerRef.current = null;
+            }
+          })
+        : null;
     return () => {
+      unregisterCancel?.();
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -189,19 +203,23 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
       ) {
         const finalText = srcRef.current;
         const finalRev = revRef.current;
+        const unmountEpoch = getHtmlWriteEpoch(vaultPath, notePath);
         void enqueueHtmlWrite(vaultPath, notePath, async () => {
           try {
-            await writeWithConflictCheck(vaultPath, notePath, finalText);
+            const { skipped } = await writeHtmlWithConflictCheck(vaultPath, notePath, finalText, {
+              expectedEpoch: unmountEpoch,
+            });
+            if (skipped) return;
             if (finalRev > savedRef.current) savedRef.current = finalRev;
             const cur = useStore.getState();
             if (cur.vaultPath === vaultPath && cur.noteContent.get(noteId) === finalText) {
               cur.markSaved(noteId);
             }
-          } catch { /* best-effort */ }
+          } catch { /* best-effort; draft stays dirty in store for retry */ }
         });
       }
     };
-  }, [vaultPath, notePath, noteId, writeWithConflictCheck]);
+  }, [vaultPath, notePath, noteId]);
 
   // Mount & update sandboxed iframe when preview is visible
   const showPreview = mode === "preview" || mode === "split";
