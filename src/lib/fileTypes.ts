@@ -5,9 +5,14 @@ export function isImageFile(filename: string): boolean {
   return IMAGE_EXTS.has(ext);
 }
 
+export function isHtmlFile(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return lower.endsWith(".html") || lower.endsWith(".htm");
+}
+
 /**
  * Returns true if the file is rendered by a dedicated custom viewer
- * (Excalidraw, JSON Canvas, PDF, or Image) rather than the Markdown editor.
+ * (Excalidraw, JSON Canvas, PDF, HTML, or Image) rather than the Markdown editor.
  */
 export function isCustomViewerFile(filePath: string): boolean {
   const lower = filePath.toLowerCase();
@@ -15,6 +20,7 @@ export function isCustomViewerFile(filePath: string): boolean {
     lower.endsWith(".excalidraw") ||
     lower.endsWith(".canvas") ||
     lower.endsWith(".pdf") ||
+    isHtmlFile(filePath) ||
     isImageFile(filePath)
   );
 }

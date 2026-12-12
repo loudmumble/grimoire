@@ -19,7 +19,7 @@ const CSP = [
   "media-src 'self' file: data: blob: grimoire-asset: https: http:",
   "font-src 'self' file: data: https:",
   "connect-src 'self' file: data: blob: grimoire-asset: https: http: ws: wss:",
-  "frame-src 'self' grimoire-asset:",
+  "frame-src 'self' grimoire-asset: grimoire-sandbox: blob:",
   "worker-src 'self' file: blob:",
   "object-src 'none'",
   "base-uri 'self'",

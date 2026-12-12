@@ -1,0 +1,340 @@
+import React, { useEffect, useRef, useState, useCallback } from "react";
+import { Code2, Columns2, Eye, RefreshCw, Save } from "lucide-react";
+import { useStore } from "@/store";
+import { invoke, getBridge } from "@/lib/bridge";
+import { createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
+
+interface HtmlViewerProps {
+  noteId: string;
+}
+
+type ViewMode = "preview" | "split" | "source";
+
+export default function HtmlViewer({ noteId }: HtmlViewerProps) {
+  const vaultPath = useStore((s) => s.vaultPath);
+  const notes = useStore((s) => s.notes);
+  const theme = useStore((s) => s.theme);
+  const externalVersion = useStore((s) => s.externalVersions[noteId] ?? 0);
+  const note = notes.find((n) => n.id === noteId);
+  const notePath = note?.path ?? null;
+
+  const isMobile = getBridge().isMobile;
+  const [mode, setMode] = useState<ViewMode>(isMobile ? "preview" : "split");
+  const [source, setSource] = useState("");
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [hasUnsaved, setHasUnsaved] = useState(false);
+
+  const previewHostRef = useRef<HTMLDivElement>(null);
+  const iframeHandleRef = useRef<SandboxedIframeHandle | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestSourceRef = useRef("");
+  const revisionRef = useRef(0);
+  const savedRevisionRef = useRef(0);
+
+  const loadHtml = useCallback(async () => {
+    if (!vaultPath || !notePath) return;
+    setLoadState("loading");
+    setLoadError(null);
+    try {
+      const raw = await invoke<string>("read_file", { vault: vaultPath, path: notePath });
+      latestSourceRef.current = raw;
+      setSource(raw);
+      setLoadState("ready");
+      setHasUnsaved(false);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+      setLoadState("error");
+    }
+  }, [vaultPath, notePath]);
+
+  useEffect(() => {
+    void loadHtml();
+  }, [loadHtml]);
+
+  const initialExternalRef = useRef(true);
+  useEffect(() => {
+    if (initialExternalRef.current) {
+      initialExternalRef.current = false;
+      return;
+    }
+    if (savedRevisionRef.current < revisionRef.current) return;
+    void loadHtml();
+  }, [externalVersion, loadHtml]);
+
+  const flushSave = useCallback(
+    async (text: string, targetRev: number) => {
+      if (!vaultPath || !notePath) return;
+      try {
+        await invoke("write_file", { vault: vaultPath, path: notePath, content: text });
+        if (targetRev > savedRevisionRef.current) {
+          savedRevisionRef.current = targetRev;
+        }
+        if (savedRevisionRef.current >= revisionRef.current) {
+          setHasUnsaved(false);
+        }
+        setSaveError(null);
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [vaultPath, notePath],
+  );
+
+  const scheduleSave = useCallback(
+    (nextText: string) => {
+      latestSourceRef.current = nextText;
+      const rev = ++revisionRef.current;
+      setHasUnsaved(true);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        void flushSave(nextText, rev);
+      }, 600);
+    },
+    [flushSave],
+  );
+
+  // Flush pending edits on unmount
+  useEffect(() => {
+    const revRef = revisionRef;
+    const savedRef = savedRevisionRef;
+    const srcRef = latestSourceRef;
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (previewTimerRef.current) {
+        clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+      if (savedRef.current < revRef.current && vaultPath && notePath) {
+        void invoke("write_file", {
+          vault: vaultPath,
+          path: notePath,
+          content: srcRef.current,
+        }).catch(() => { /* best-effort */ });
+      }
+    };
+  }, [vaultPath, notePath]);
+
+  // Mount & update sandboxed iframe when preview is visible
+  const showPreview = mode === "preview" || mode === "split";
+  useEffect(() => {
+    if (!showPreview || loadState !== "ready") {
+      iframeHandleRef.current?.destroy();
+      iframeHandleRef.current = null;
+      return;
+    }
+    const host = previewHostRef.current;
+    if (!host) return;
+    host.innerHTML = "";
+    const handle = createSandboxedHtmlIframe(latestSourceRef.current, {
+      fixedHeight: "100%",
+      autoResize: false,
+      title: notePath ?? "HTML Preview",
+    });
+    handle.iframe.style.height = "100%";
+    host.appendChild(handle.iframe);
+    iframeHandleRef.current = handle;
+    return () => {
+      handle.destroy();
+      if (iframeHandleRef.current === handle) {
+        iframeHandleRef.current = null;
+      }
+    };
+  }, [showPreview, loadState, notePath, theme]);
+
+  // Debounced live preview update while typing
+  const updatePreviewDebounced = useCallback((nextHtml: string) => {
+    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    previewTimerRef.current = setTimeout(() => {
+      previewTimerRef.current = null;
+      iframeHandleRef.current?.update(nextHtml);
+    }, 250);
+  }, []);
+
+  const handleChange = (nextText: string) => {
+    setSource(nextText);
+    scheduleSave(nextText);
+    updatePreviewDebounced(nextText);
+  };
+
+  const handleManualSave = () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    void flushSave(latestSourceRef.current, revisionRef.current);
+  };
+
+  const handleRefresh = () => {
+    iframeHandleRef.current?.update(latestSourceRef.current);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      handleManualSave();
+      return;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const ta = e.currentTarget;
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const next = source.slice(0, start) + "  " + source.slice(end);
+      handleChange(next);
+      requestAnimationFrame(() => {
+        ta.selectionStart = ta.selectionEnd = start + 2;
+      });
+    }
+  };
+
+  if (loadState === "loading") {
+    return (
+      <div style={{ flex: 1, height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)", fontSize: 13 }}>
+        Loading HTML visual...
+      </div>
+    );
+  }
+
+  if (loadState === "error") {
+    return (
+      <div style={{ flex: 1, height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, color: "var(--red)", fontSize: 13, padding: 24 }}>
+        <div>Failed to load {notePath}: {loadError}</div>
+        <button
+          type="button"
+          onClick={() => void loadHtml()}
+          style={{ padding: "5px 12px", borderRadius: 6, border: "1px solid var(--overlay)", background: "var(--surface)", color: "var(--text)", cursor: "pointer", fontSize: 12 }}
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  const modeBtnStyle = (active: boolean): React.CSSProperties => ({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 5,
+    padding: "3px 9px",
+    borderRadius: 5,
+    border: "1px solid " + (active ? "var(--accent)" : "var(--overlay)"),
+    background: active ? "var(--surface)" : "transparent",
+    color: active ? "var(--text)" : "var(--muted)",
+    fontSize: 11,
+    fontWeight: active ? 600 : 400,
+    cursor: "pointer",
+  });
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", width: "100%", background: "var(--bg)", overflow: "hidden" }}>
+      {/* Toolbar */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          padding: "6px 12px",
+          borderBottom: "1px solid var(--overlay)",
+          background: "var(--surface)",
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button type="button" style={modeBtnStyle(mode === "preview")} onClick={() => setMode("preview")} title="Preview only">
+            <Eye size={12} /> Preview
+          </button>
+          {!isMobile && (
+            <button type="button" style={modeBtnStyle(mode === "split")} onClick={() => setMode("split")} title="Side-by-side editor and live preview">
+              <Columns2 size={12} /> Split
+            </button>
+          )}
+          <button type="button" style={modeBtnStyle(mode === "source")} onClick={() => setMode("source")} title="HTML source only">
+            <Code2 size={12} /> Source
+          </button>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ fontSize: 11, color: saveError ? "var(--red)" : "var(--muted)" }}>
+            {saveError ? `Save failed: ${saveError}` : hasUnsaved ? "Unsaved changes" : "Sandboxed HTML"}
+          </span>
+          {showPreview && (
+            <button
+              type="button"
+              onClick={handleRefresh}
+              title="Reload preview"
+              style={{
+                display: "inline-flex", alignItems: "center", justifyContent: "center",
+                width: 24, height: 24, borderRadius: 4, border: "1px solid var(--overlay)",
+                background: "transparent", color: "var(--muted)", cursor: "pointer",
+              }}
+            >
+              <RefreshCw size={12} />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleManualSave}
+            title="Save (Ctrl+S)"
+            style={{
+              display: "inline-flex", alignItems: "center", gap: 4,
+              padding: "3px 8px", borderRadius: 4, border: "1px solid var(--overlay)",
+              background: hasUnsaved ? "var(--accent)" : "transparent",
+              color: hasUnsaved ? "var(--bg)" : "var(--muted)",
+              fontSize: 11, fontWeight: 500, cursor: "pointer",
+            }}
+          >
+            <Save size={12} /> Save
+          </button>
+        </div>
+      </div>
+
+      {/* Main split/single surface */}
+      <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {(mode === "source" || mode === "split") && (
+          <textarea
+            value={source}
+            onChange={(e) => handleChange(e.target.value)}
+            onKeyDown={handleKeyDown}
+            spellCheck={false}
+            aria-label="HTML source editor"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: "100%",
+              resize: "none",
+              border: "none",
+              borderRight: mode === "split" ? "1px solid var(--overlay)" : "none",
+              outline: "none",
+              padding: "14px 16px",
+              background: "var(--bg)",
+              color: "var(--text)",
+              fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
+              fontSize: 13,
+              lineHeight: 1.55,
+              tabSize: 2,
+            }}
+          />
+        )}
+        {showPreview && (
+          <div
+            ref={previewHostRef}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: "100%",
+              overflow: "hidden",
+              background: "var(--bg)",
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

@@ -7,7 +7,7 @@ import { sanitizeHtml } from "@/lib/sanitize";
 import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { applyPostProcessors } from "@/lib/plugins";
-import { convertFileSrc } from "@/lib/bridge";
+import { convertFileSrc, invoke } from "@/lib/bridge";
 import QueryBlock from "@/components/query/QueryBlock";
 import StructuredQueryBlock from "@/components/query/StructuredQueryBlock";
 import { ExcalidrawInlineRenderer } from "@/plugins/excalidraw";
@@ -16,6 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 // Edit-mode math/mermaid decorations.
 import { getKatex, getLoadedKatex, onKatexLoad, getMermaid } from "@/lib/lazyRender";
 import { parseWikilinkTarget, resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
+import { isHtmlFenceLanguage, createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
 
 function escapeAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -233,6 +234,13 @@ function buildHtml(content: string, vaultPath: string | null, excalidrawPlacehol
     localExcalidraw.set(id, filename);
     const label = filename.replace(/\.excalidraw$/i, "");
     return `<div class="grimoire-excalidraw-embed-wrap" style="margin:0.8em 0;"><div style="display:flex;align-items:center;justify-content:space-between;padding:4px 8px;background:var(--surface);border:1px solid var(--overlay);border-bottom:none;border-radius:6px 6px 0 0;font-size:11px;color:var(--muted);"><span>✏️ ${escapeAttr(label)}</span><button type="button" data-excalidraw-open="${escapeAttr(filename)}" style="font-size:11px;padding:1px 8px;border-radius:4px;border:1px solid var(--overlay);background:var(--bg);color:var(--text);cursor:pointer;">Open drawing</button></div><div id="${id}" class="grimoire-excalidraw-embed" data-file="${escapeAttr(filename)}">Loading drawing ${escapeAttr(label)}...</div></div>`;
+  });
+
+  // ─── HTML embeds ![[chart.html]] — process BEFORE generic wikilinks ──────
+  const HTML_EMBED_RE = /!\[\[([^\]\n|]+\.html?)(?:\|[^\]]*)?\]\]/gi;
+  processed = processed.replace(HTML_EMBED_RE, (_match, filename: string) => {
+    const label = filename.split("/").pop() ?? filename;
+    return `<div class="grimoire-html-embed-wrap" style="margin:0.8em 0;border:1px solid var(--overlay);border-radius:6px;overflow:hidden;"><div style="display:flex;align-items:center;justify-content:space-between;padding:4px 8px;background:var(--surface);border-bottom:1px solid var(--overlay);font-size:11px;color:var(--muted);"><span>🌐 ${escapeAttr(label)}</span><button type="button" data-html-open="${escapeAttr(filename)}" style="font-size:11px;padding:1px 8px;border-radius:4px;border:1px solid var(--overlay);background:var(--bg);color:var(--text);cursor:pointer;">Open HTML</button></div><div class="grimoire-html-embed-host" data-html-file="${escapeAttr(filename)}" style="padding:8px;font-size:12px;color:var(--muted);">Loading ${escapeAttr(label)}...</div></div>`;
   });
 
   // ─── Media embeds ![[file.ext]] — MUST run BEFORE generic [[wikilinks]] ──
@@ -477,6 +485,124 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
     };
   }, [htmlParts, theme]);
 
+  // Hydrate sandboxed ```html code blocks and ![[file.html]] embeds
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    let cancelled = false;
+    const handles: SandboxedIframeHandle[] = [];
+
+    // 1. Fenced ```html / ```html-preview / ```html-render blocks
+    const pres = container.querySelectorAll<HTMLElement>("pre[data-language]");
+    for (const pre of pres) {
+      const lang = pre.dataset.language ?? "";
+      if (!isHtmlFenceLanguage(lang)) continue;
+      if (pre.dataset.htmlRendered === "true") continue;
+      const codeEl = pre.querySelector("code");
+      const rawCode = codeEl?.textContent ?? "";
+      if (!rawCode.trim()) continue;
+
+      pre.dataset.htmlRendered = "true";
+      const wrap = document.createElement("div");
+      wrap.className = "grimoire-html-block-wrap";
+      wrap.style.margin = "0.8em 0";
+      wrap.style.border = "1px solid var(--overlay)";
+      wrap.style.borderRadius = "6px";
+      wrap.style.overflow = "hidden";
+
+      const bar = document.createElement("div");
+      bar.style.display = "flex";
+      bar.style.alignItems = "center";
+      bar.style.justifyContent = "space-between";
+      bar.style.padding = "4px 8px";
+      bar.style.background = "var(--surface)";
+      bar.style.borderBottom = "1px solid var(--overlay)";
+      bar.style.fontSize = "11px";
+      bar.style.color = "var(--muted)";
+
+      const label = document.createElement("span");
+      label.textContent = "🌐 HTML Preview";
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.textContent = "Source";
+      toggleBtn.style.fontSize = "11px";
+      toggleBtn.style.padding = "1px 8px";
+      toggleBtn.style.borderRadius = "4px";
+      toggleBtn.style.border = "1px solid var(--overlay)";
+      toggleBtn.style.background = "var(--bg)";
+      toggleBtn.style.color = "var(--text)";
+      toggleBtn.style.cursor = "pointer";
+
+      bar.appendChild(label);
+      bar.appendChild(toggleBtn);
+
+      const previewBox = document.createElement("div");
+      const handle = createSandboxedHtmlIframe(rawCode, {
+        minHeight: 60,
+        maxHeight: 1200,
+        title: "Sandboxed HTML block preview",
+      });
+      handles.push(handle);
+      previewBox.appendChild(handle.iframe);
+
+      pre.parentNode?.insertBefore(wrap, pre);
+      wrap.appendChild(bar);
+      wrap.appendChild(previewBox);
+      wrap.appendChild(pre);
+      pre.style.display = "none";
+      pre.style.margin = "0";
+      pre.style.borderRadius = "0";
+      pre.style.border = "none";
+
+      let showingPreview = true;
+      toggleBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        showingPreview = !showingPreview;
+        previewBox.style.display = showingPreview ? "block" : "none";
+        pre.style.display = showingPreview ? "none" : "block";
+        toggleBtn.textContent = showingPreview ? "Source" : "Preview";
+      });
+    }
+
+    // 2. ![[chart.html]] file embeds
+    const embedHosts = container.querySelectorAll<HTMLElement>(".grimoire-html-embed-host[data-html-file]");
+    if (vaultPath && embedHosts.length > 0) {
+      for (const host of embedHosts) {
+        const filename = host.dataset.htmlFile ?? "";
+        if (!filename) continue;
+        const lower = filename.toLowerCase();
+        const match = notes.find((n) => {
+          const p = n.path.toLowerCase();
+          return p === lower || p.endsWith("/" + lower);
+        });
+        const targetPath = match ? match.path : filename;
+        void invoke<string>("read_file", { vault: vaultPath, path: targetPath })
+          .then((htmlText) => {
+            if (cancelled || !host.isConnected) return;
+            host.textContent = "";
+            host.style.padding = "0";
+            const handle = createSandboxedHtmlIframe(htmlText, {
+              minHeight: 80,
+              maxHeight: 1200,
+              title: filename,
+            });
+            handles.push(handle);
+            host.appendChild(handle.iframe);
+          })
+          .catch(() => {
+            if (!cancelled && host.isConnected) {
+              host.textContent = `Could not load ${filename}`;
+            }
+          });
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      for (const h of handles) h.destroy();
+    };
+  }, [htmlParts, theme, vaultPath, notes]);
+
   // Handle fallback rendering for images that fail to load
   useEffect(() => {
     const container = containerRef.current;
@@ -498,6 +624,21 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
 
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      const htmlOpenBtn = (e.target as HTMLElement).closest("[data-html-open]") as HTMLElement | null;
+      if (htmlOpenBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const filename = htmlOpenBtn.getAttribute("data-html-open") ?? "";
+        if (filename) {
+          const lower = filename.toLowerCase();
+          const match = notes.find((n) => {
+            const p = n.path.toLowerCase();
+            return p === lower || p.endsWith("/" + lower);
+          });
+          useStore.getState().openNoteRespectingSetting(match ? match.id : filename);
+        }
+        return;
+      }
       const openBtn = (e.target as HTMLElement).closest("[data-excalidraw-open]") as HTMLElement | null;
       if (openBtn) {
         e.preventDefault();

@@ -4,6 +4,9 @@ import { Decoration, DecorationSet } from "@milkdown/prose/view";
 import type { Node } from "@milkdown/prose/model";
 import { useStore, type Note } from "@/store";
 import { resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
+import { isHtmlFile } from "@/lib/fileTypes";
+import { createSandboxedHtmlIframe } from "@/lib/htmlSandbox";
+import { invoke } from "@/lib/bridge";
 
 const NOTE_EMBED_RE = /!\[\[([^\]#\n]+)(?:#([^\]\n]*))?\]\]/g;
 const MEDIA_EXT_RE = /\.(png|jpe?g|gif|svg|webp|bmp|ico|avif|tiff?|mp4|mkv|avi|mov|webm|flv|mp3|wav|ogg|flac|aac|m4a|wma|pdf|excalidraw|canvas)$/i;
@@ -25,7 +28,8 @@ function findNoteByRef(notes: Note[], target: string): Note | undefined {
     (n) =>
       n.title.toLowerCase() === lower ||
       n.path.toLowerCase() === lower ||
-      n.path.toLowerCase() === withMd,
+      n.path.toLowerCase() === withMd ||
+      n.path.toLowerCase().endsWith("/" + lower),
   );
 }
 
@@ -50,6 +54,7 @@ function buildDecorations(doc: Node, notes: Note[], enabled: boolean): Decoratio
 
       const capturedNote = linkedNote;
       const capturedFrag = frag;
+      const isHtmlEmbed = Boolean(capturedNote && isHtmlFile(capturedNote.path));
 
       decorations.push(
         Decoration.widget(from, () => {
@@ -57,17 +62,49 @@ function buildDecorations(doc: Node, notes: Note[], enabled: boolean): Decoratio
           card.className = "grimoire-note-embed";
           const header = document.createElement("div");
           header.className = "grimoire-note-embed-header";
-          header.textContent = "\uD83D\uDCC4 " + displayTitle;
+          header.textContent = (isHtmlEmbed ? "\uD83C\uDF10 " : "\uD83D\uDCC4 ") + displayTitle;
           let resolvedLine: number | undefined;
           if (capturedNote) {
             header.style.cursor = "pointer";
-            header.title = "Open embedded target";
+            header.title = isHtmlEmbed ? "Open HTML visual" : "Open embedded target";
             header.addEventListener("click", () => {
               useStore.getState().navigateToNote(capturedNote.id, resolvedLine);
             });
           }
           card.appendChild(header);
-          if (capturedNote) {
+          if (capturedNote && isHtmlEmbed) {
+            const body = document.createElement("div");
+            body.className = "grimoire-note-embed-body";
+            body.style.padding = "0";
+            body.textContent = "Loading HTML visual\u2026";
+            card.appendChild(body);
+            const vp = useStore.getState().vaultPath;
+            if (vp) {
+              void invoke<string>("read_file", { vault: vp, path: capturedNote.path })
+                .then((htmlText) => {
+                  if (!body.isConnected) return;
+                  body.textContent = "";
+                  const handle = createSandboxedHtmlIframe(htmlText, {
+                    minHeight: 80,
+                    maxHeight: 1200,
+                    title: capturedNote.title || capturedNote.path,
+                  });
+                  body.appendChild(handle.iframe);
+                  const obs = new MutationObserver(() => {
+                    if (!card.isConnected) {
+                      handle.destroy();
+                      obs.disconnect();
+                    }
+                  });
+                  if (card.parentNode) {
+                    obs.observe(document.body, { childList: true, subtree: true });
+                  }
+                })
+                .catch(() => {
+                  if (body.isConnected) body.textContent = "Failed to load HTML visual";
+                });
+            }
+          } else if (capturedNote) {
             const body = document.createElement("div");
             body.className = "grimoire-note-embed-body";
             const renderText = (fullContent: string) => {

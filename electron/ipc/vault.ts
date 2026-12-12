@@ -306,7 +306,8 @@ export function registerVaultHandlers() {
           await walk(fullPath, depth + 1);
         } else if (isFile) {
           if (!hiddenFiles && e.name.startsWith(".")) continue;
-          if (!allExt && path.extname(e.name).toLowerCase() !== ".md") continue;
+          const fileExt = path.extname(e.name).toLowerCase();
+          if (!allExt && fileExt !== ".md" && fileExt !== ".html" && fileExt !== ".htm") continue;
           pendingFiles.push({ fullPath, name: e.name });
         }
       }
