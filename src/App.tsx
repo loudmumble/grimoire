@@ -1010,6 +1010,16 @@ function App() {
 
     const unsubQc = api.on("app:quick-capture", () => setQuickCaptureOpen(true));
     const unsubUri = api.on("app:uri-action", dispatchUriAction);
+    const unsubTarget = api.on("app:open-target", (raw: unknown) => {
+      if (!raw || typeof raw !== "object") return;
+      const t = raw as { vault?: string; note?: string };
+      if (!t.note) return;
+      const st = useStore.getState();
+      if (!st.vaultPath) return;
+      const norm = t.note.replace(/\\/g, "/").replace(/^\/+/, "");
+      const existing = st.notes.find((n) => n.path === norm || n.id === norm);
+      st.navigateToNote(existing ? existing.id : norm);
+    });
 
     // Drain any `grimoire://` actions queued for this window once its vault lock is ready.
     if (vaultPath && lockedVaultPath === vaultPath) {
@@ -1028,6 +1038,7 @@ function App() {
       void invoke("app:uri-not-ready").catch(() => { /* non-desktop or unavailable */ });
       unsubQc();
       unsubUri();
+      unsubTarget();
     };
   }, [vaultPath, lockedVaultPath]);
 
@@ -1509,12 +1520,12 @@ function App() {
   }
 
   const handlePdfExport = useCallback(async (settings: import("@/components/ui/PdfExportDialog").PdfExportSettings, filePath: string) => {
-    if (!activeNote) return;
+    if (!activeNote || !vaultPath) return;
     const { buildPdfHtml } = await import("@/lib/export");
-    const content = getNoteContent(activeNote.id);
-    const pending = useStore.getState().notes.find(n => n.id === activeNote.id)?.content;
-    const finalContent = content || pending || activeNote.content || "# Warning\n\nThe note content could not be retrieved at the time of export. Please try again.";
-    
+    const finalContent = await getLiveNoteContent(vaultPath, activeNote).catch(
+      () => getNoteContent(activeNote.id) || activeNote.content || "",
+    );
+
     const html = buildPdfHtml(activeNote, finalContent, settings.includeTitle, markdownFormatHighlighting);
     await invoke("export_pdf", {
       htmlContent: html,
@@ -1528,7 +1539,7 @@ function App() {
       marginRight: settings.marginRight,
       scale: settings.scale,
     });
-  }, [activeNote, getNoteContent, markdownFormatHighlighting]);
+  }, [activeNote, vaultPath, getNoteContent, markdownFormatHighlighting]);
 
   // Export the note's LIVE text (incl. unsaved edits). activeNote.content is
   // "" for notes loaded from disk, which exported empty files (P1-1).
@@ -1638,6 +1649,10 @@ function App() {
     const activeId = state.activeTabId ?? state.activeNoteId;
     const note = state.notes.find((n) => n.id === activeId);
     if (!note) { addToast?.("Open a note first to insert a template.", "info"); return; }
+    if (state.readOnlyNoteIds.includes(note.id) || state.editorMode === "read") {
+      addToast?.("Switch to Edit or Source mode to insert a template.", "info");
+      return;
+    }
 
     const templates = state.notes
       .filter((n) => /^templates\//i.test(n.path) && n.path.toLowerCase().endsWith(".md"))
@@ -1648,15 +1663,19 @@ function App() {
     const { readNote } = await import("@/lib/vault");
     const raw = await readNote(vp, chosen).catch(() => "");
     if (!raw) return;
+    const capturedSel = captureActiveSelection()?.text ?? "";
+    const liveBody = await getLiveNoteContent(vp, note).catch(() => note.content ?? "");
     const { content: processed, cursorOffset } = processNoteTemplate(raw, {
       title: note.title,
       filename: note.path.split("/").pop() || note.path,
+      selection: capturedSel,
+      content: liveBody,
     });
     await insertMarkdownAtCursor(processed, cursorOffset);
   }, [addToast, insertMarkdownAtCursor]);
 
-  // Transcribe an audio file (local Whisper-compatible endpoint) and insert the
-  // transcript at the cursor as a callout.
+  // Transcribe voice recording or audio file (local Whisper-compatible endpoint)
+  // and insert the transcript at the cursor as a callout.
   const transcribeAudioToNote = useCallback(async () => {
     const state = useStore.getState();
     const activeId = state.activeTabId ?? state.activeNoteId;
@@ -1664,31 +1683,8 @@ function App() {
       addToast?.("Open a note first to insert a transcript.", "info");
       return;
     }
-    if (getBridge().isMobile) {
-      setVoiceCaptureOpen(true);
-      return;
-    }
-    const picked = await getBridge().open({
-      multiple: false,
-      filters: [{ name: "Audio", extensions: ["mp3", "wav", "m4a", "ogg", "flac", "aac", "webm", "mp4"] }],
-    });
-    const audioPath = Array.isArray(picked) ? picked[0] : picked;
-    if (!audioPath) return;
-
-    const loadingId = addToast?.("Transcribing audio…", "loading");
-    try {
-      const { base64, name } = await invoke<{ base64: string; name: string }>("read_binary_file", { path: audioPath });
-      const text = await transcribeAudio(state.transcribeAI, base64, name);
-      if (loadingId) removeToast?.(loadingId);
-      if (!text.trim()) { addToast?.("Transcription returned no text.", "info"); return; }
-      const body = text.trim().replace(/\n/g, "\n> ");
-      await insertMarkdownAtCursor(`\n> [!quote] Transcript — ${name}\n> ${body}\n`);
-      addToast?.("Transcript inserted.", "success", 2500);
-    } catch (e) {
-      if (loadingId) removeToast?.(loadingId);
-      addToast?.(`Transcription failed: ${String(e)}`, "error", 6000);
-    }
-  }, [addToast, removeToast, insertMarkdownAtCursor]);
+    setVoiceCaptureOpen(true);
+  }, [addToast]);
 
   // AI vault consolidation: one overview note per tag under consolidated/.
   const consolidateVaultByTag = useCallback(async () => {

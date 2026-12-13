@@ -14,21 +14,25 @@ export function processTemplate(template: string, context: TemplateContext): str
   let result = template;
 
   if (context.selection !== undefined) {
-    result = result.replace(/\{\{selection\}\}/g, context.selection);
+    const sel = context.selection;
+    result = result.replace(/\{\{selection\}\}/g, () => sel);
   }
   if (context.title !== undefined) {
-    result = result.replace(/\{\{title\}\}/g, context.title);
+    const t = context.title;
+    result = result.replace(/\{\{title\}\}/g, () => t);
   }
   if (context.content !== undefined) {
-    result = result.replace(/\{\{content\}\}/g, context.content);
+    const c = context.content;
+    result = result.replace(/\{\{content\}\}/g, () => c);
   }
   if (context.filename !== undefined) {
-    result = result.replace(/\{\{filename\}\}/g, context.filename);
+    const f = context.filename;
+    result = result.replace(/\{\{filename\}\}/g, () => f);
   }
 
-  result = result.replace(/\{\{date\}\}/g, date);
-  result = result.replace(/\{\{time\}\}/g, time);
-  result = result.replace(/\{\{datetime\}\}/g, `${date} ${time}`);
+  result = result.replace(/\{\{date\}\}/g, () => date);
+  result = result.replace(/\{\{time\}\}/g, () => time);
+  result = result.replace(/\{\{datetime\}\}/g, () => `${date} ${time}`);
 
   return result;
 }

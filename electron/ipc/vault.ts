@@ -1005,11 +1005,14 @@ export function registerVaultHandlers() {
         margins.right = toInches(args.marginRight);
       }
 
-      const validPageSizes = ["A4", "A3", "Letter", "Legal", "Tabloid", "Ledger", "A5", "A6"] as const;
-      type PageSize = typeof validPageSizes[number];
-      const pageSize: PageSize = validPageSizes.includes(args.pageSize as PageSize)
-        ? (args.pageSize as PageSize)
-        : "A4";
+      const validPageSizes = ["A4", "A3", "Letter", "Legal", "Tabloid", "A5", "A6"] as const;
+      type NamedPageSize = typeof validPageSizes[number];
+      const pageSize: NamedPageSize | { width: number; height: number } =
+        args.pageSize === "Ledger"
+          ? { width: 11, height: 17 }
+          : validPageSizes.includes(args.pageSize as NamedPageSize)
+            ? (args.pageSize as NamedPageSize)
+            : "A4";
 
       const pdfData = await win.webContents.printToPDF({
         pageSize,

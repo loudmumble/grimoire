@@ -11,7 +11,7 @@ export interface LaunchTarget {
 }
 
 const VAULT_MARKERS = [".grimoire", ".obsidian"];
-const NOTE_EXTS = new Set([".md", ".markdown", ".txt", ".excalidraw"]);
+const NOTE_EXTS = new Set([".md", ".markdown", ".txt", ".excalidraw", ".canvas", ".html", ".htm", ".pdf"]);
 
 /** Nearest ancestor of `dir` that looks like a vault, else `dir` itself. */
 function findVaultRoot(dir: string): string {

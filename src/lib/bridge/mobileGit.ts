@@ -262,10 +262,12 @@ export async function handleMobileGit(cmd: string, args: Record<string, unknown>
       try {
         const commits = await git.log({ fs, dir, depth: maxCount });
         return commits.map((c) => ({
-          hash: c.oid.slice(0, 7),
-          fullHash: c.oid,
+          hash: c.oid,
+          short_hash: c.oid.slice(0, 7),
           message: c.commit.message.trim(),
           author: c.commit.author.name,
+          email: c.commit.author.email,
+          timestamp: c.commit.author.timestamp,
           date: new Date(c.commit.author.timestamp * 1000).toISOString(),
         }));
       } catch {
@@ -280,10 +282,12 @@ export async function handleMobileGit(cmd: string, args: Record<string, unknown>
       try {
         const commits = await git.log({ fs, dir, filepath: filePath, depth: maxCount });
         return commits.map((c) => ({
-          hash: c.oid.slice(0, 7),
-          fullHash: c.oid,
+          hash: c.oid,
+          short_hash: c.oid.slice(0, 7),
           message: c.commit.message.trim(),
           author: c.commit.author.name,
+          email: c.commit.author.email,
+          timestamp: c.commit.author.timestamp,
           date: new Date(c.commit.author.timestamp * 1000).toISOString(),
         }));
       } catch {

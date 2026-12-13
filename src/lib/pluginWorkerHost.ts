@@ -234,11 +234,13 @@ function buildWorkerBootstrap(pluginBlobUrl: string, allowNetwork: boolean): str
           self.postMessage({ type: "init-error", error: "Plugin must export default { id, name, version, onLoad }" });
           return;
         }
+        const resolvedId = String(plugin.id || "unnamed-plugin");
+        self.postMessage({ type: "init-meta", id: resolvedId });
         await plugin.onLoad(api);
         self.postMessage({
           type: "init-ok",
           meta: {
-            id: String(plugin.id || "unnamed-plugin"),
+            id: resolvedId,
             name: String(plugin.name || plugin.id || "Unnamed Plugin"),
             version: String(plugin.version || "0.0.0"),
             settingsSchema: Array.isArray(plugin.settingsSchema) ? plugin.settingsSchema : undefined,
@@ -305,11 +307,17 @@ export function loadSandboxedPlugin(
 
     worker.onmessage = async (ev: MessageEvent) => {
       const msg = ev.data as
+        | { type: "init-meta"; id: string }
         | { type: "init-ok"; meta: { id: string; name: string; version: string; settingsSchema?: unknown } }
         | { type: "init-error"; error: string }
         | { type: "rpc"; reqId: number; method: string; args?: unknown[] };
 
       if (!msg || typeof msg !== "object") return;
+
+      if (msg.type === "init-meta" && typeof msg.id === "string" && msg.id) {
+        api = apiFactory(msg.id);
+        return;
+      }
 
       if (msg.type === "init-ok") {
         if (!settled) {

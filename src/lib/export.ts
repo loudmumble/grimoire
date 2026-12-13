@@ -131,7 +131,7 @@ export function buildPdfHtml(note: Note, content: string, includeTitle: boolean,
   const date = new Date(note.updatedAt || Date.now()).toLocaleString();
   const tagChips = note.tags.map(t => `<span class="tag">#${escapeHtml(t)}</span>`).join(" ");
   const titleHeading = includeTitle ? `<h1>${escapeHtml(note.title)}</h1>\n` : "";
-  const extraCss = markdownHighlighting ? `strong { color: #fab387; } em { color: #f9e2af; }` : ``;
+  const extraCss = markdownHighlighting ? `strong { color: #b45309; } em { color: #6d28d9; }` : ``;
 
   return `<!DOCTYPE html>
 <html lang="en">

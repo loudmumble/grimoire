@@ -755,11 +755,26 @@ export async function getEmbedding(config: AIRoleConfig, text: string): Promise<
  * (whisper.cpp server mode, faster-whisper-server, etc.) — keeping
  * transcription local-first, consistent with the rest of the AI stack.
  */
+function inferAudioMime(filename: string): string {
+  const ext = filename.slice(filename.lastIndexOf(".")).toLowerCase();
+  switch (ext) {
+    case ".wav": return "audio/wav";
+    case ".m4a":
+    case ".mp4": return "audio/mp4";
+    case ".ogg": return "audio/ogg";
+    case ".flac": return "audio/flac";
+    case ".aac": return "audio/aac";
+    case ".webm": return "audio/webm";
+    case ".mp3":
+    default: return "audio/mpeg";
+  }
+}
+
 export async function transcribeAudio(
   config: AIRoleConfig,
   base64: string,
   filename: string,
-  mimeType = "audio/mpeg",
+  mimeType?: string,
 ): Promise<string> {
   const { provider, model } = config;
   const baseUrl = normalizeBaseUrl(provider.baseUrl, PROVIDER_DEFAULTS[provider.type].baseUrl);
@@ -770,7 +785,7 @@ export async function transcribeAudio(
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   const form = new FormData();
-  form.append("file", new Blob([bytes], { type: mimeType }), filename);
+  form.append("file", new Blob([bytes], { type: mimeType ?? inferAudioMime(filename) }), filename);
   form.append("model", model || "whisper-1");
 
   const url = baseUrl.includes("/v1")

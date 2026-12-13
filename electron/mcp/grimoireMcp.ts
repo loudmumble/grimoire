@@ -327,6 +327,9 @@ export async function executeMcpTool(
       if (!rel || !rel.toLowerCase().endsWith(".md")) {
         throw new Error("path must be a vault-relative .md file");
       }
+      if (rel.replace(/\\/g, "/").replace(/^\/+/, "").startsWith(".grimoire/")) {
+        throw new Error("Access to internal .grimoire/ metadata is forbidden");
+      }
       const full = resolveSafePath(vaultRoot, rel);
       await enqueueMcpWrite(full, () => atomicWriteMcp(full, content));
       return { ok: true, path: rel };
@@ -340,6 +343,9 @@ export async function executeMcpTool(
       const text = String(args.text ?? "");
       if (!rel || !rel.toLowerCase().endsWith(".md")) {
         throw new Error("path must be a vault-relative .md file");
+      }
+      if (rel.replace(/\\/g, "/").replace(/^\/+/, "").startsWith(".grimoire/")) {
+        throw new Error("Access to internal .grimoire/ metadata is forbidden");
       }
       const full = resolveSafePath(vaultRoot, rel);
       await enqueueMcpWrite(full, async () => {

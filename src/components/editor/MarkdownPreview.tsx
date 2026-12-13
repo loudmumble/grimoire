@@ -913,13 +913,13 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
       onClick={handleClick}
     >
       <div style={{
-        padding: "24px 32px",
-        maxWidth: readableLineLength ? 700 : "none",
+        padding: "24px var(--editor-padding, 32px)",
+        maxWidth: readableLineLength ? "var(--readable-max-width, 700px)" : "none",
         margin: "0 auto",
         color: "var(--text)",
         fontFamily: "var(--editor-font-family, 'Inter', system-ui, sans-serif)",
         fontSize: "var(--editor-font-size, 15px)",
-        lineHeight: 1.75,
+        lineHeight: "var(--editor-line-height, 1.75)",
       }}>
         {segments.map((seg, i) =>
           seg.type === "query" ? (
