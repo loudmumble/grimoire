@@ -13,7 +13,8 @@ function escapeRe(s: string): string {
 
 // Source fragments for the regions we must never rewrite into, matched FIRST in
 // any alternation so a title can't be captured inside them.
-const PROTECTED = "```[\\s\\S]*?```|`[^`\\n]*`|\\[\\[[^\\]]+\\]\\]";
+const PROTECTED =
+  "^---\\r?\\n[\\s\\S]*?\\r?\\n---(?:\\r?\\n|$)|```[\\s\\S]*?```|`[^`\\n]*`|\\[\\[[^\\]]+\\]\\]|\\[[^\\]\\n]*\\]\\([^)\\n]+\\)|https?:\\/\\/[^\\s<>()\\[\\]]+";
 
 // Pre-compiled protected-region regex (avoids recompiling on every note).
 const PROTECTED_RE = new RegExp(PROTECTED, "g");
@@ -21,7 +22,6 @@ const PROTECTED_RE = new RegExp(PROTECTED, "g");
 // Blank out protected regions (kept same length) so title detection ignores
 // them. Used for detection + snippet only.
 function maskProtectedRegions(content: string): string {
-  if (!content.includes("`") && !content.includes("[[")) return content;
   PROTECTED_RE.lastIndex = 0;
   return content.replace(PROTECTED_RE, (m) => " ".repeat(m.length));
 }

@@ -70,11 +70,12 @@ function OutlinePanel({ activeNote }: { activeNote: Note }) {
 
   const headings = useMemo(() => {
     const out: { level: number; text: string; index: number; hasChildren: boolean }[] = [];
-    const lines = rawContent.split("\n");
+    const body = rawContent.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+    const lines = body.split("\n");
     let idx = 0;
     let inCodeBlock = false;
     for (const line of lines) {
-      if (line.trim().startsWith("```")) { inCodeBlock = !inCodeBlock; continue; }
+      if (line.trim().startsWith("```") || line.trim().startsWith("~~~")) { inCodeBlock = !inCodeBlock; continue; }
       if (inCodeBlock) continue;
       const m = line.match(/^(#{1,6})\s+(.+)/);
       if (m) {
@@ -570,6 +571,10 @@ function AILinksPanel({ activeNote }: { activeNote: Note }) {
     setKwMatches(found);
   }, [activeNote.id, activeNote.content, notes]);
 
+  useEffect(() => {
+    setAiSuggestions([]);
+  }, [activeNote.id]);
+
   async function askAI() {
     setLoading(true);
     setAiSuggestions([]);
@@ -881,7 +886,7 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
   // as clickable source chips. Falls back to current-note context on any error.
   const noteSystemPrompt = useCallback(() => {
     const noteContent = getNoteContent(activeNote.id);
-    return "You are a helpful assistant. The user is working on a note titled \"" + activeNote.title + "\".\n\nNote content:\n" + (noteContent || activeNote.content || "").slice(0, 1000);
+    return "You are a helpful assistant. The user is working on a note titled \"" + activeNote.title + "\".\n\nNote content:\n" + (noteContent || activeNote.content || "").slice(0, 12000);
   }, [getNoteContent, activeNote]);
 
   const buildContext = useCallback(async (query: string, useVault: boolean): Promise<{ system: string; sources: Note[] }> => {

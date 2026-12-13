@@ -21,14 +21,16 @@ export function computeNoteHealth(note: Note, meta?: NoteMeta): NoteHealth {
   let score = 0;
 
   // Word count contributes up to 40 pts (300+ words = max)
-  score += Math.min(40, Math.floor((note.wordCount / 300) * 40));
+  const wordCount = meta?.wordCount ?? note.wordCount;
+  score += Math.min(40, Math.floor((wordCount / 300) * 40));
 
   // Outgoing links contribute up to 30 pts (5+ links = max)
   const links = meta ? meta.links.length : countLinks(note.content);
   score += Math.min(30, links * 6);
 
   // Tags contribute up to 20 pts (4+ tags = max)
-  score += Math.min(20, note.tags.length * 5);
+  const tagCount = meta ? meta.tags.length : note.tags.length;
+  score += Math.min(20, tagCount * 5);
 
   // Recency: edited within 7 days = 10 pts, 30 days = 5 pts, older = 0
   const daysSince = (Date.now() - note.updatedAt) / (1000 * 60 * 60 * 24);
