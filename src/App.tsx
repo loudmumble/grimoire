@@ -1674,6 +1674,12 @@ function App() {
     await insertMarkdownAtCursor(processed, cursorOffset);
   }, [addToast, insertMarkdownAtCursor]);
 
+  useEffect(() => {
+    const onInsertTemplate = () => { void insertTemplate(); };
+    window.addEventListener("grimoire:insert-template", onInsertTemplate);
+    return () => window.removeEventListener("grimoire:insert-template", onInsertTemplate);
+  }, [insertTemplate]);
+
   // Transcribe voice recording or audio file (local Whisper-compatible endpoint)
   // and insert the transcript at the cursor as a callout.
   const transcribeAudioToNote = useCallback(async () => {
