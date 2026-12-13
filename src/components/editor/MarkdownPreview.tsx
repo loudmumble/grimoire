@@ -25,6 +25,7 @@ function escapeAttr(s: string): string {
 }
 
 interface MarkdownPreviewProps {
+  noteId?: string;
   content: string;
   onWikilinkClick: (noteId: string) => void;
 }
@@ -417,7 +418,7 @@ function buildHtml(
   return html;
 }
 
-export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPreviewProps) {
+export default function MarkdownPreview({ noteId, content, onWikilinkClick }: MarkdownPreviewProps) {
   const { notes, vaultPath, theme, readableLineLength } = useStore(useShallow((s) => ({
     notes: s.notes,
     vaultPath: s.vaultPath,
@@ -445,17 +446,20 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
     htmlEmbedPlaceholders.current.clear();
     htmlBlockPlaceholders.current.clear();
     sourceModeBlocksRef.current.clear();
-    return segments.map((seg) =>
-      seg.type === "markdown"
-        ? buildHtml(
-            seg.content,
-            vaultPath,
-            excalidrawPlaceholders.current,
-            htmlEmbedPlaceholders.current,
-            htmlBlockPlaceholders.current,
-          )
-        : null,
-    );
+    let globalTaskIdx = 0;
+    return segments.map((seg) => {
+      if (seg.type !== "markdown") return null;
+      const html = buildHtml(
+        seg.content,
+        vaultPath,
+        excalidrawPlaceholders.current,
+        htmlEmbedPlaceholders.current,
+        htmlBlockPlaceholders.current,
+      );
+      // Re-index checkboxes sequentially across all markdown segments so query
+      // blocks never reset data-task-index to 0.
+      return html.replace(/data-task-index="\d+"/g, () => `data-task-index="${globalTaskIdx++}"`);
+    });
   // katexReady is intentionally included: triggers re-render when KaTeX loads asynchronously
   // eslint-disable-next-line react-hooks/exhaustive-deps -- katexReady triggers recompute when KaTeX loads
   }, [segments, vaultPath, katexReady]);
@@ -768,9 +772,9 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
         e.stopPropagation();
         const taskIndex = Number(checkbox.getAttribute("data-task-index"));
         const st = useStore.getState();
-        const activeId = st.activeTabId ?? st.activeNoteId;
-        if (!Number.isNaN(taskIndex) && activeId && !st.readOnlyNoteIds.includes(activeId)) {
-          void toggleNoteTask(activeId, { taskIndex });
+        const targetNoteId = noteId ?? st.activeTabId ?? st.activeNoteId;
+        if (!Number.isNaN(taskIndex) && targetNoteId && !st.readOnlyNoteIds.includes(targetNoteId)) {
+          void toggleNoteTask(targetNoteId, { taskIndex });
         } else {
           e.preventDefault();
         }
@@ -903,7 +907,7 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
         }
       }
     },
-    [notes, onWikilinkClick]
+    [noteId, notes, onWikilinkClick]
   );
 
   return (

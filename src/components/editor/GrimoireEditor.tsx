@@ -356,16 +356,28 @@ function applyParagraphFormat(format: string): void {
           view.focus();
           return;
         }
-        // Already an ordinary bullet item → convert in-place to a task item
+        // Already an ordinary bullet item → convert innermost/leaf list_item(s) in-place
         const { from, to } = view.state.selection;
         let tr = view.state.tr;
-        view.state.doc.nodesBetween(from, to, (node, pos) => {
-          if (node.type.name === "list_item") {
-            tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: false });
-            return false;
+        if (from === to) {
+          const itemPos = $from.before(listItemDepth);
+          tr = tr.setNodeMarkup(itemPos, undefined, { ...listItemNode.attrs, checked: false });
+        } else {
+          const matched: Array<{ pos: number; end: number; attrs: Record<string, unknown> }> = [];
+          view.state.doc.nodesBetween(from, to, (node, pos) => {
+            if (node.type.name === "list_item") {
+              matched.push({ pos, end: pos + node.nodeSize, attrs: node.attrs as Record<string, unknown> });
+            }
+            return true;
+          });
+          // Only toggle leaf list_items in the selection so nested children don't mutate their parent
+          const leafItems = matched.filter(
+            (item) => !matched.some((other) => other !== item && other.pos > item.pos && other.end <= item.end),
+          );
+          for (const item of leafItems) {
+            tr = tr.setNodeMarkup(item.pos, undefined, { ...item.attrs, checked: false });
           }
-          return true;
-        });
+        }
         if (tr.docChanged) view.dispatch(tr);
         view.focus();
         return;
@@ -1645,7 +1657,7 @@ export default function GrimoireEditor({
               onClick={handleLinkClick}
               onContextMenu={handleReadContextMenu}
             >
-              <MarkdownPreview content={body} onWikilinkClick={openNoteRespectingSetting} />
+              <MarkdownPreview noteId={noteId} content={body} onWikilinkClick={openNoteRespectingSetting} />
             </div>
           </>
         )}
@@ -1683,7 +1695,7 @@ export default function GrimoireEditor({
                     style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}
                     onContextMenu={handleReadContextMenu}
                   >
-                    <MarkdownPreview content={body} onWikilinkClick={openNoteRespectingSetting} />
+                    <MarkdownPreview noteId={noteId} content={body} onWikilinkClick={openNoteRespectingSetting} />
                   </div>
                 </div>
               )}
@@ -1753,7 +1765,7 @@ export default function GrimoireEditor({
                   style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}
                   onContextMenu={handleReadContextMenu}
                 >
-                  <MarkdownPreview content={body} onWikilinkClick={openNoteRespectingSetting} />
+                  <MarkdownPreview noteId={noteId} content={body} onWikilinkClick={openNoteRespectingSetting} />
                 </div>
               </div>
             )}

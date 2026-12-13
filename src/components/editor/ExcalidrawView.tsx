@@ -90,6 +90,7 @@ export default function ExcalidrawView({ noteId }: { noteId: string }) {
 
   const handleSave = useCallback(async () => {
     if (!vaultPath || !notePath || !excalidrawAPIRef.current || saving || sceneError) return;
+    if (useStore.getState().readOnlyNoteIds.includes(noteId)) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -276,8 +277,9 @@ export default function ExcalidrawView({ noteId }: { noteId: string }) {
           ...(scene.files ? { files: scene.files } : {}),
         },
         onChange: () => {
-          dirtyRef.current = true;
           const st = useStore.getState();
+          if (st.readOnlyNoteIds.includes(noteId)) return;
+          dirtyRef.current = true;
           if (!st.autoSaveEnabled) return;
           if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
           autoSaveTimerRef.current = setTimeout(() => {

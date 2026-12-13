@@ -291,7 +291,7 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
             <X size={14} />
           </button>
           <div style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}>
-            <MarkdownPreview content={content.replace(/^---[\s\S]*?---\r?\n/, "")} onWikilinkClick={handleWikilinkClick} />
+            <MarkdownPreview noteId={noteId} content={content.replace(/^---[\s\S]*?---\r?\n/, "")} onWikilinkClick={handleWikilinkClick} />
           </div>
         </div>
       )}

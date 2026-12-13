@@ -83,6 +83,7 @@ function SubMenu({
           onRequestFocus={() => setFocusedIndex(i)}
           onOpenSubmenu={() => setOpenSubmenuIndex(i)}
           onCloseSubmenu={() => setOpenSubmenuIndex((cur) => (cur === i ? null : cur))}
+          onCloseAnySubmenu={() => setOpenSubmenuIndex(null)}
         />
       ))}
     </div>
@@ -98,6 +99,7 @@ function MenuItem({
   onRequestFocus,
   onOpenSubmenu,
   onCloseSubmenu,
+  onCloseAnySubmenu,
 }: {
   item: MenuItemDef;
   focused?: boolean;
@@ -105,6 +107,7 @@ function MenuItem({
   onRequestFocus?: () => void;
   onOpenSubmenu?: () => void;
   onCloseSubmenu?: () => void;
+  onCloseAnySubmenu?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout>>();
@@ -126,7 +129,7 @@ function MenuItem({
       onOpenSubmenu?.();
     } else {
       // Hovering a sibling without a submenu immediately closes any open sibling submenu
-      onCloseSubmenu?.();
+      onCloseAnySubmenu?.();
     }
   };
 
@@ -455,6 +458,7 @@ function DesktopContextMenu({ x, y, items, onClose }: ContextMenuProps) {
             onRequestFocus={() => setFocusedIndex(i)}
             onOpenSubmenu={() => setOpenSubmenuIndex(i)}
             onCloseSubmenu={() => setOpenSubmenuIndex((cur) => (cur === i ? null : cur))}
+            onCloseAnySubmenu={() => setOpenSubmenuIndex(null)}
           />
         ))}
       </div>
