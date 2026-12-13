@@ -1610,19 +1610,19 @@ function App() {
   }
 
   // Insert markdown at the target note's editor cursor (or the focused editor
-  // when targetNoteId is omitted). Checks the note's CodeMirror view first so
-  // large notes forced into Source mode work even when global editorMode is "edit".
+  // when targetNoteId is omitted). When targetNoteId is provided, checks that
+  // note's CodeMirror view first so large notes forced into Source mode work
+  // even when global editorMode is "edit".
   const insertMarkdownAtCursor = useCallback(async (
     md: string,
     cursorOffset: number | null = null,
     targetNoteId?: string,
+    opts?: { allowLiveSelection?: boolean },
   ): Promise<boolean> => {
     const state = useStore.getState();
     const cm = targetNoteId
       ? getCmEditorViewForNote(targetNoteId)
-      : (state.editorMode === "source" || state.vimMode || !getActiveEditorView()
-        ? getActiveCmEditorView()
-        : null);
+      : (state.editorMode === "source" || state.vimMode ? getActiveCmEditorView() : null);
     if (cm) {
       if (targetNoteId && getCmEditorViewForNote(targetNoteId) !== cm) return false;
       const pos = cm.state.selection.main.from;
@@ -1644,13 +1644,14 @@ function App() {
     const { parseSanitizedHtml } = await import("./lib/sanitize");
     const wrapper = parseSanitizedHtml(html);
     const { DOMParser: PmDOMParser } = await import("prosemirror-model");
-    // Revalidate that the bound view & document are still current after async conversion
+    // Revalidate that the bound view is still current after async conversion
     if (targetNoteId ? getEditorViewForNote(targetNoteId) !== view : getActiveEditorView() !== view) {
       return false;
     }
-    if (view.state.doc !== capturedDoc) return false;
+    if (!opts?.allowLiveSelection && view.state.doc !== capturedDoc) return false;
+    const insertPos = opts?.allowLiveSelection ? view.state.selection.from : from;
     const slice = PmDOMParser.fromSchema(view.state.schema).parseSlice(wrapper);
-    view.dispatch(view.state.tr.replaceRange(from, from, slice).scrollIntoView());
+    view.dispatch(view.state.tr.replaceRange(insertPos, insertPos, slice).scrollIntoView());
     view.focus();
     return true;
   }, []);
@@ -1669,15 +1670,6 @@ function App() {
       return;
     }
 
-    // Bind selection capture to the target note's own editor view before opening the picker
-    const boundCm = getCmEditorViewForNote(note.id);
-    const boundPm = boundCm ? null : getEditorViewForNote(note.id);
-    const capturedSel = boundCm
-      ? boundCm.state.sliceDoc(boundCm.state.selection.main.from, boundCm.state.selection.main.to)
-      : boundPm
-        ? boundPm.state.doc.textBetween(boundPm.state.selection.from, boundPm.state.selection.to, "\n")
-        : "";
-
     const templates = state.notes
       .filter((n) => /^templates\//i.test(n.path) && n.path.toLowerCase().endsWith(".md"))
       .map((n) => ({ path: n.path, title: n.title }));
@@ -1687,13 +1679,6 @@ function App() {
     const { readNote } = await import("@/lib/vault");
     const raw = await readNote(vp, chosen).catch(() => "");
     if (!raw) return;
-    const liveBody = await getLiveNoteContent(vp, note).catch(() => note.content ?? "");
-    const { content: processed, cursorOffset } = processNoteTemplate(raw, {
-      title: note.title,
-      filename: note.path.split("/").pop() || note.path,
-      selection: capturedSel,
-      content: liveBody,
-    });
     const after = useStore.getState();
     if (after.vaultPath !== vp) return;
     const currentActiveId = after.activeTabId ?? after.activeNoteId;
@@ -1702,6 +1687,23 @@ function App() {
       : currentActiveId === note.id;
     if (!stillValidTarget) return;
     if (after.readOnlyNoteIds.includes(note.id) || after.editorMode === "read") return;
+
+    // Read selection from the note's live editor after the picker closes so a
+    // disk reload while the picker was open cannot reinsert superseded text.
+    const boundCm = getCmEditorViewForNote(note.id);
+    const boundPm = boundCm ? null : getEditorViewForNote(note.id);
+    const capturedSel = boundCm
+      ? boundCm.state.sliceDoc(boundCm.state.selection.main.from, boundCm.state.selection.main.to)
+      : boundPm
+        ? boundPm.state.doc.textBetween(boundPm.state.selection.from, boundPm.state.selection.to, "\n")
+        : "";
+    const liveBody = await getLiveNoteContent(vp, note).catch(() => note.content ?? "");
+    const { content: processed, cursorOffset } = processNoteTemplate(raw, {
+      title: note.title,
+      filename: note.path.split("/").pop() || note.path,
+      selection: capturedSel,
+      content: liveBody,
+    });
     const inserted = await insertMarkdownAtCursor(processed, cursorOffset, note.id);
     if (!inserted) {
       addToast?.("Could not insert template because the target editor changed or is unavailable.", "info", 3500);
@@ -1722,10 +1724,16 @@ function App() {
   const transcribeAudioToNote = useCallback(async () => {
     const state = useStore.getState();
     const activeId = state.activeTabId ?? state.activeNoteId;
-    if (!state.notes.find((n) => n.id === activeId)) {
+    const note = state.notes.find((n) => n.id === activeId);
+    if (!note) {
       addToast?.("Open a note first to insert a transcript.", "info");
       return;
     }
+    if (state.readOnlyNoteIds.includes(note.id) || state.editorMode === "read") {
+      addToast?.("Switch to Edit or Source mode to insert a transcript.", "info");
+      return;
+    }
+    setVoiceCaptureTargetId(note.id);
     setVoiceCaptureOpen(true);
   }, [addToast]);
 
@@ -2114,6 +2122,7 @@ function App() {
   const [pendingConflict, setPendingConflict] = useState<ConflictMergeTarget | null>(null);
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [voiceCaptureOpen, setVoiceCaptureOpen] = useState(false);
+  const [voiceCaptureTargetId, setVoiceCaptureTargetId] = useState<string | null>(null);
 
   // Android Share-Sheet (ACTION_SEND): clip shared text/URLs into today's Daily Note
   useEffect(() => {
@@ -2970,16 +2979,31 @@ function App() {
       )}
       {voiceCaptureOpen && (
         <VoiceCaptureModal
-          onClose={() => setVoiceCaptureOpen(false)}
+          onClose={() => { setVoiceCaptureOpen(false); setVoiceCaptureTargetId(null); }}
           onCaptured={async (base64, name) => {
             const state = useStore.getState();
+            const targetId = voiceCaptureTargetId ?? state.activeTabId ?? state.activeNoteId;
             const text = await transcribeAudio(state.transcribeAI, base64, name);
             if (!text.trim()) {
               addToast("Transcription returned no text.", "info");
               return;
             }
             const body = text.trim().replace(/\n/g, "\n> ");
-            await insertMarkdownAtCursor(`\n> [!quote] Transcript — ${name}\n> ${body}\n`);
+            const callout = `\n> [!quote] Transcript — ${name}\n> ${body}\n`;
+            const after = useStore.getState();
+            const canWrite = Boolean(
+              targetId &&
+              after.notes.some((n) => n.id === targetId) &&
+              !after.readOnlyNoteIds.includes(targetId) &&
+              after.editorMode !== "read"
+            );
+            const inserted = canWrite && targetId
+              ? await insertMarkdownAtCursor(callout, null, targetId, { allowLiveSelection: true })
+              : false;
+            if (!inserted) {
+              navigator.clipboard.writeText(callout).catch(() => { /* ignore */ });
+              throw new Error("Could not insert transcript into the target note (copied to clipboard).");
+            }
             addToast("Transcript inserted.", "success", 2500);
           }}
         />
