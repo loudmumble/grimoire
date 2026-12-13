@@ -21,6 +21,10 @@ export default function EditorSettings() {
     noteEmbedsEnabled, setNoteEmbedsEnabled,
     mediaAutoplay, setMediaAutoplay,
     defaultOpenView, setDefaultOpenView,
+    readingMatchEditor, setReadingMatchEditor,
+    readingFontSize, setReadingFontSize,
+    readingLineHeight, setReadingLineHeight,
+    readingParagraphSpacing, setReadingParagraphSpacing,
   } = useStore(useShallow((s) => ({
     editorFontFamily: s.editorFontFamily, setEditorFontFamily: s.setEditorFontFamily,
     editorFontSize: s.editorFontSize, setEditorFontSize: s.setEditorFontSize,
@@ -38,6 +42,10 @@ export default function EditorSettings() {
     noteEmbedsEnabled: s.noteEmbedsEnabled, setNoteEmbedsEnabled: s.setNoteEmbedsEnabled,
     mediaAutoplay: s.mediaAutoplay, setMediaAutoplay: s.setMediaAutoplay,
     defaultOpenView: s.defaultOpenView, setDefaultOpenView: s.setDefaultOpenView,
+    readingMatchEditor: s.readingMatchEditor, setReadingMatchEditor: s.setReadingMatchEditor,
+    readingFontSize: s.readingFontSize, setReadingFontSize: s.setReadingFontSize,
+    readingLineHeight: s.readingLineHeight, setReadingLineHeight: s.setReadingLineHeight,
+    readingParagraphSpacing: s.readingParagraphSpacing, setReadingParagraphSpacing: s.setReadingParagraphSpacing,
   })));
 
   return (
@@ -130,6 +138,58 @@ export default function EditorSettings() {
       <SettingRow label="Readable line length" description="Limit editor width to ~700px for comfortable reading">
         <Toggle value={readableLineLength} onChange={setReadableLineLength} />
       </SettingRow>
+
+      <SectionHeader title="Reading mode" />
+
+      <SettingRow
+        label="Match editor"
+        description="Use the editor's font size, line height and paragraph spacing so switching between Edit and Reading mode doesn't move the text"
+      >
+        <Toggle value={readingMatchEditor} onChange={setReadingMatchEditor} />
+      </SettingRow>
+
+      {!readingMatchEditor && (
+        <>
+          <SettingRow label="Reading font size" description="Text size in Reading mode, in pixels (10-32)">
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <input
+                type="range"
+                aria-label="Reading font size"
+                min={10}
+                max={32}
+                step={1}
+                value={readingFontSize}
+                onChange={(e) => setReadingFontSize(Number(e.target.value))}
+                style={{ width: 120, accentColor: "var(--mauve)" }}
+              />
+              <span style={{ fontSize: 11, color: "var(--text)", minWidth: 30 }}>{readingFontSize}px</span>
+            </div>
+          </SettingRow>
+
+          <SettingRow label="Reading line height" description="Spacing between lines in Reading mode (1.0 - 3.0)">
+            <NumberInput
+              value={readingLineHeight}
+              onChange={setReadingLineHeight}
+              min={1.0}
+              max={3.0}
+              step={0.1}
+              width={60}
+            />
+          </SettingRow>
+
+          <SettingRow label="Paragraph spacing" description="Space above and below each paragraph in Reading mode, in em (0 - 3)">
+            <NumberInput
+              value={readingParagraphSpacing}
+              onChange={setReadingParagraphSpacing}
+              min={0}
+              max={3}
+              step={0.05}
+              suffix="em"
+              width={60}
+            />
+          </SettingRow>
+        </>
+      )}
 
       <SettingRow label="Markdown format highlighting" description="Apply theme colors to bold and italic markdown formatting">
         <Toggle value={markdownFormatHighlighting} onChange={setMarkdownFormatHighlighting} />

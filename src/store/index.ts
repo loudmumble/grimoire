@@ -228,6 +228,14 @@ interface GrimoireState {
   readableLineLength: boolean;
   markdownFormatHighlighting: boolean;
 
+  // Reading-mode settings. When readingMatchEditor is true, Reading mode uses
+  // the editor's font size / line height so switching modes only removes
+  // editing; the reading* values apply only when it is false.
+  readingMatchEditor: boolean;
+  readingFontSize: number;
+  readingLineHeight: number;
+  readingParagraphSpacing: number;
+
   // Editor features
   linkAutocompleteEnabled: boolean;
   calloutsEnabled: boolean;
@@ -475,6 +483,10 @@ interface GrimoireState {
   setEditorFontFamily: (v: EditorFontFamily) => void;
   setEditorFontSize: (v: number) => void;
   setLineHeight: (v: number) => void;
+  setReadingMatchEditor: (v: boolean) => void;
+  setReadingFontSize: (v: number) => void;
+  setReadingLineHeight: (v: number) => void;
+  setReadingParagraphSpacing: (v: number) => void;
   setEditorPadding: (v: number) => void;
   setShowLineNumbers: (v: boolean) => void;
   setTabSize: (v: TabSizeOption) => void;
@@ -688,6 +700,10 @@ export const useStore = create<GrimoireState>()(
       showFrontmatter: true,
       readableLineLength: true,
       markdownFormatHighlighting: true,
+      readingMatchEditor: true,
+      readingFontSize: 16,
+      readingLineHeight: 1.6,
+      readingParagraphSpacing: 0.45,
 
       // Media settings
       mediaAutoplay: false,
@@ -1464,6 +1480,10 @@ export const useStore = create<GrimoireState>()(
       setEditorFontFamily: (editorFontFamily) => set({ editorFontFamily }),
       setEditorFontSize: (editorFontSize) => set({ editorFontSize }),
       setLineHeight: (lineHeight) => set({ lineHeight }),
+      setReadingMatchEditor: (readingMatchEditor) => set({ readingMatchEditor }),
+      setReadingFontSize: (v) => set({ readingFontSize: Math.min(32, Math.max(10, Math.round(v))) }),
+      setReadingLineHeight: (v) => set({ readingLineHeight: Math.min(3, Math.max(1, Math.round(v * 10) / 10)) }),
+      setReadingParagraphSpacing: (v) => set({ readingParagraphSpacing: Math.min(3, Math.max(0, Math.round(v * 100) / 100)) }),
       setEditorPadding: (editorPadding) => set({ editorPadding }),
       setShowLineNumbers: (showLineNumbers) => set({ showLineNumbers }),
       setTabSize: (tabSize) => set({ tabSize }),
@@ -1609,6 +1629,8 @@ export const useStore = create<GrimoireState>()(
         editorPadding: s.editorPadding, showLineNumbers: s.showLineNumbers, tabSize: s.tabSize, wordWrap: s.wordWrap,
         showFrontmatter: s.showFrontmatter, readableLineLength: s.readableLineLength, wikilinkFormat: s.wikilinkFormat,
         markdownFormatHighlighting: s.markdownFormatHighlighting,
+        readingMatchEditor: s.readingMatchEditor, readingFontSize: s.readingFontSize,
+        readingLineHeight: s.readingLineHeight, readingParagraphSpacing: s.readingParagraphSpacing,
         autoUpdateLinks: s.autoUpdateLinks, detectAllExtensions: s.detectAllExtensions,
         searchNoteDirForImages: s.searchNoteDirForImages,
         interfaceFontSize: s.interfaceFontSize, showNoteHealth: s.showNoteHealth, compactMode: s.compactMode, hotkeys: s.hotkeys,

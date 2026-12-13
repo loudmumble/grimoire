@@ -6,6 +6,7 @@ import { exportNoteAsHtml, exportNoteAsMarkdown } from "@/lib/export";
 import { useStore, hydrateSecretsFromKeychain } from "@/store";
 import type { EditorMode, Note } from "@/store";
 import { useShallow } from "zustand/react/shallow";
+import { computeReadingVars } from "@/lib/readingStyle";
 import { loadVault, writeNote as _writeNote, loadSnippets } from "@/lib/vault";
 import { applyHljsTheme } from "@/lib/hljsTheme";
 import { getActiveEditorView, getEditorViewForNote } from "@/components/editor/editorViewRef";
@@ -476,6 +477,21 @@ function App() {
     });
   }, [theme, accentColor, fontFamily, editorFontFamily, editorFontSize,
        lineHeight, editorPadding, interfaceFontSize, compactMode, readableLineLength, markdownFormatHighlighting, wordWrap, spellCheck]);
+
+  // Reading-mode typography: mirrors the editor unless the user turned
+  // "match editor" off in Settings > Editor > Reading mode.
+  const readingStyle = useStore(useShallow((s) => ({
+    editorFontSize: s.editorFontSize,
+    lineHeight: s.lineHeight,
+    readingMatchEditor: s.readingMatchEditor,
+    readingFontSize: s.readingFontSize,
+    readingLineHeight: s.readingLineHeight,
+    readingParagraphSpacing: s.readingParagraphSpacing,
+  })));
+  useEffect(() => {
+    const root = document.documentElement;
+    for (const [k, v] of Object.entries(computeReadingVars(readingStyle))) root.style.setProperty(k, v);
+  }, [readingStyle]);
 
   const saveTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 

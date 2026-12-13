@@ -10,7 +10,10 @@
 
 .milkdown .editor {
   min-height: 100%;
-  max-width: 100%;
+  /* Honour "Readable line length" (--readable-max-width is 700px when on,
+     100% when off). A bare 100% here out-ranked .grimoire-prose's max-width,
+     so the setting silently stopped limiting the editor. */
+  max-width: min(100%, var(--readable-max-width, 100%));
   overflow-x: clip;
 }
 
@@ -731,4 +734,54 @@
 ::highlight(grimoire-find-active) {
   background-color: rgba(var(--peach-rgb, 250, 179, 135), 0.75);
   color: inherit;
+}
+
+/* ─── Reading view ───────────────────────────────────────────────────────────
+   Reading mode must look like Edit mode minus editing. The wrapper uses the
+   exact box model of the editor's .grimoire-prose (padding, border-box width,
+   centring) and Reading-mode typography vars, which App sets to the editor's
+   values unless "Match editor" is turned off in Settings.
+
+   Rendered HTML must NOT inherit the editor's `white-space: pre-wrap`: the
+   markdown renderer emits "\n" between tags, and pre-wrap turned every one of
+   them into an extra blank line, doubling the gaps between blocks.
+   ─────────────────────────────────────────────────────────────────────────── */
+
+.grimoire-reading-view {
+  padding: var(--editor-padding, 40px);
+  box-sizing: border-box;
+  margin: 0 auto;
+  color: var(--text);
+  font-family: var(--editor-font-family, Inter, system-ui, sans-serif);
+  font-size: var(--reading-font-size, var(--editor-font-size, 15px));
+  line-height: var(--reading-line-height, var(--editor-line-height, 1.8));
+}
+
+.grimoire-reading-view .grimoire-prose {
+  white-space: normal;
+  font-size: inherit;
+  line-height: inherit;
+  min-height: 0;
+}
+
+/* Top-level paragraphs only: nested ones (quotes, lists, callouts) keep the
+   same tighter rules they have in the editor. */
+.grimoire-reading-view .grimoire-prose > p {
+  margin: var(--reading-paragraph-spacing, 0.45em) 0;
+}
+
+.grimoire-reading-view .grimoire-prose pre,
+.grimoire-reading-view .grimoire-prose pre code {
+  white-space: var(--editor-white-space, pre-wrap);
+}
+
+/* Mobile: same side/bottom padding the editor gets, applied once on the
+   wrapper (the inner .grimoire-prose must not add it a second time). */
+[data-platform="mobile"] .grimoire-reading-view {
+  padding-left: 16px;
+  padding-right: 16px;
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+}
+[data-platform="mobile"] .grimoire-reading-view .grimoire-prose {
+  padding: 0 !important;
 }
