@@ -67,3 +67,17 @@ export function getMarkdownForNote(noteId: string): string | null {
     return null;
   }
 }
+
+const noteEditorViews = new Map<string, EditorView>();
+
+export function registerEditorViewForNote(noteId: string, view: EditorView): void {
+  noteEditorViews.set(noteId, view);
+}
+
+export function unregisterEditorViewForNote(noteId: string, view: EditorView): void {
+  if (noteEditorViews.get(noteId) === view) noteEditorViews.delete(noteId);
+}
+
+export function getEditorViewForNote(noteId: string): EditorView | null {
+  return noteEditorViews.get(noteId) ?? null;
+}

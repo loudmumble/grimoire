@@ -26,3 +26,17 @@ export function saveSourceCursor(noteId: string, offset: number): void {
 export function restoreSourceCursor(noteId: string): number | undefined {
   return sourceCursorOffsets.get(noteId);
 }
+
+const noteCmEditorViews = new Map<string, EditorView>();
+
+export function registerCmEditorViewForNote(noteId: string, view: EditorView): void {
+  noteCmEditorViews.set(noteId, view);
+}
+
+export function unregisterCmEditorViewForNote(noteId: string, view: EditorView): void {
+  if (noteCmEditorViews.get(noteId) === view) noteCmEditorViews.delete(noteId);
+}
+
+export function getCmEditorViewForNote(noteId: string): EditorView | null {
+  return noteCmEditorViews.get(noteId) ?? null;
+}

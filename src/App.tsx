@@ -8,10 +8,10 @@ import type { EditorMode, Note } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { loadVault, writeNote as _writeNote, loadSnippets } from "@/lib/vault";
 import { applyHljsTheme } from "@/lib/hljsTheme";
-import { getActiveEditorView } from "@/components/editor/editorViewRef";
+import { getActiveEditorView, getEditorViewForNote } from "@/components/editor/editorViewRef";
 import { commitLiveEditorContent, getLiveNoteContent, refreshVaultMeta, installMetaBackfill } from "@/lib/liveContent";
 import { extractNoteMeta, type NoteMeta } from "@/lib/noteMeta";
-import { getActiveCmEditorView } from "@/components/editor/cmEditorViewRef";
+import { getActiveCmEditorView, getCmEditorViewForNote } from "@/components/editor/cmEditorViewRef";
 import { TextSelection } from "@milkdown/prose/state";
 import TemplatePickerHost, { openTemplatePicker } from "@/components/ui/TemplatePicker";
 import { transcribeAudio } from "@/lib/aiClient";
@@ -1609,14 +1609,22 @@ function App() {
     navigateToNote(notePath);
   }
 
-  // Insert markdown at the active editor's cursor. Source/Vim → raw text at the
-  // CM cursor; Edit → markdown→HTML→ProseMirror slice (formatted), reusing the
-  // paste-HTML pattern. Returns false if no editor is active.
-  const insertMarkdownAtCursor = useCallback(async (md: string, cursorOffset: number | null = null): Promise<boolean> => {
+  // Insert markdown at the target note's editor cursor (or the focused editor
+  // when targetNoteId is omitted). Checks the note's CodeMirror view first so
+  // large notes forced into Source mode work even when global editorMode is "edit".
+  const insertMarkdownAtCursor = useCallback(async (
+    md: string,
+    cursorOffset: number | null = null,
+    targetNoteId?: string,
+  ): Promise<boolean> => {
     const state = useStore.getState();
-    if (state.editorMode === "source" || state.vimMode) {
-      const cm = getActiveCmEditorView();
-      if (!cm) return false;
+    const cm = targetNoteId
+      ? getCmEditorViewForNote(targetNoteId)
+      : (state.editorMode === "source" || state.vimMode || !getActiveEditorView()
+        ? getActiveCmEditorView()
+        : null);
+    if (cm) {
+      if (targetNoteId && getCmEditorViewForNote(targetNoteId) !== cm) return false;
       const pos = cm.state.selection.main.from;
       cm.dispatch({
         changes: { from: pos, insert: md },
@@ -1626,22 +1634,29 @@ function App() {
       cm.focus();
       return true;
     }
-    const view = getActiveEditorView();
+
+    const view = targetNoteId ? getEditorViewForNote(targetNoteId) : getActiveEditorView();
     if (!view) return false;
+    const capturedDoc = view.state.doc;
+    const { from } = view.state.selection;
     const { marked } = await import("marked");
     const html = await marked.parse(md, { async: true });
     const { parseSanitizedHtml } = await import("./lib/sanitize");
     const wrapper = parseSanitizedHtml(html);
     const { DOMParser: PmDOMParser } = await import("prosemirror-model");
+    // Revalidate that the bound view & document are still current after async conversion
+    if (targetNoteId ? getEditorViewForNote(targetNoteId) !== view : getActiveEditorView() !== view) {
+      return false;
+    }
+    if (view.state.doc !== capturedDoc) return false;
     const slice = PmDOMParser.fromSchema(view.state.schema).parseSlice(wrapper);
-    const { from } = view.state.selection;
     view.dispatch(view.state.tr.replaceRange(from, from, slice).scrollIntoView());
     view.focus();
     return true;
   }, []);
 
   // Insert a user-defined template (from the vault's "Templates" folder) at the
-  // cursor in the active note, with its {{variables}} processed.
+  // cursor in the target note, with its {{variables}} processed.
   const insertTemplate = useCallback(async (requestedNoteId?: string) => {
     const state = useStore.getState();
     const vp = state.vaultPath;
@@ -1654,6 +1669,15 @@ function App() {
       return;
     }
 
+    // Bind selection capture to the target note's own editor view before opening the picker
+    const boundCm = getCmEditorViewForNote(note.id);
+    const boundPm = boundCm ? null : getEditorViewForNote(note.id);
+    const capturedSel = boundCm
+      ? boundCm.state.sliceDoc(boundCm.state.selection.main.from, boundCm.state.selection.main.to)
+      : boundPm
+        ? boundPm.state.doc.textBetween(boundPm.state.selection.from, boundPm.state.selection.to, "\n")
+        : "";
+
     const templates = state.notes
       .filter((n) => /^templates\//i.test(n.path) && n.path.toLowerCase().endsWith(".md"))
       .map((n) => ({ path: n.path, title: n.title }));
@@ -1663,7 +1687,6 @@ function App() {
     const { readNote } = await import("@/lib/vault");
     const raw = await readNote(vp, chosen).catch(() => "");
     if (!raw) return;
-    const capturedSel = captureActiveSelection()?.text ?? "";
     const liveBody = await getLiveNoteContent(vp, note).catch(() => note.content ?? "");
     const { content: processed, cursorOffset } = processNoteTemplate(raw, {
       title: note.title,
@@ -1675,10 +1698,14 @@ function App() {
     if (after.vaultPath !== vp) return;
     const currentActiveId = after.activeTabId ?? after.activeNoteId;
     const stillValidTarget = requestedNoteId
-      ? currentActiveId === targetId || after.splitNoteId === targetId
-      : currentActiveId === targetId;
+      ? currentActiveId === note.id || after.splitNoteId === note.id
+      : currentActiveId === note.id;
     if (!stillValidTarget) return;
-    await insertMarkdownAtCursor(processed, cursorOffset);
+    if (after.readOnlyNoteIds.includes(note.id) || after.editorMode === "read") return;
+    const inserted = await insertMarkdownAtCursor(processed, cursorOffset, note.id);
+    if (!inserted) {
+      addToast?.("Could not insert template because the target editor changed or is unavailable.", "info", 3500);
+    }
   }, [addToast, insertMarkdownAtCursor]);
 
   useEffect(() => {

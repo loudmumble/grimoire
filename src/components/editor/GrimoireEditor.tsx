@@ -52,7 +52,15 @@ import {
 } from "lucide-react";
 import "./milkdownTheme.css";
 
-import { getActiveEditorView, setActiveEditorView, setActiveMarkdownGetter, registerMarkdownGetter, unregisterMarkdownGetter } from "./editorViewRef";
+import {
+  getActiveEditorView,
+  setActiveEditorView,
+  setActiveMarkdownGetter,
+  registerMarkdownGetter,
+  unregisterMarkdownGetter,
+  registerEditorViewForNote,
+  unregisterEditorViewForNote,
+} from "./editorViewRef";
 import { cleanContent } from "@/lib/cleanContent";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
 
@@ -1262,6 +1270,7 @@ function MilkdownEditor({
         return dirty ? serializeNow() : null;
       };
       registerMarkdownGetter(noteId, gatedGetter);
+      registerEditorViewForNote(noteId, view);
       capturedSerializer = gatedGetter;
       const markEdited = () => { editedRef.current = true; };
       view.dom.addEventListener("input", markEdited);
@@ -1285,6 +1294,9 @@ function MilkdownEditor({
       }
       if (capturedSerializer) {
         unregisterMarkdownGetter(noteId, capturedSerializer);
+      }
+      if (capturedView) {
+        unregisterEditorViewForNote(noteId, capturedView);
       }
       if (getActiveEditorView() === capturedView) {
         setActiveEditorView(null);
