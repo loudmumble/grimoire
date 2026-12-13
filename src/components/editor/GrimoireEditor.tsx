@@ -1666,6 +1666,7 @@ export default function GrimoireEditor({
                 initialShowReplace={findBarReplace}
               />
             )}
+            <AIFloatingToolbar containerRef={editorContainerRef} />
             <div style={{ display: "flex", flex: 1, overflow: "hidden", overflowX: "clip" }}>
               <React.Suspense fallback={null}><SourceEditor key={`${noteId}:${externalVersion}`} noteId={noteId} content={content} onChange={onChange} /></React.Suspense>
               {showPreview && (

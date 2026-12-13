@@ -28,9 +28,9 @@ export default function LinkPreview() {
         if (!st.noteContent.get(note.id)) {
           void st.loadNoteContent(note.id);
         }
-        const maxX = window.innerWidth - 340;
-        const maxY = window.innerHeight - 260;
-        setPreview({ note, x: Math.min(x, maxX), y: Math.min(y + 20, maxY) });
+        const maxX = Math.max(4, window.innerWidth - 340);
+        const maxY = Math.max(4, window.innerHeight - 260);
+        setPreview({ note, x: Math.max(4, Math.min(x, maxX)), y: Math.max(4, Math.min(y + 20, maxY)) });
       }
     },
     [notes]

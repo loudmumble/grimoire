@@ -128,11 +128,37 @@ export default function ExcalidrawView({ noteId }: { noteId: string }) {
     }
   }, [vaultPath, notePath, noteId, saving, scene, sceneError]);
 
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirtyRef = useRef(false);
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
+
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        void handleSaveRef.current();
+      }
+    };
+  }, [noteId]);
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        // Only intercept Ctrl+S if focus is inside an Excalidraw surface
+        const active = document.activeElement as HTMLElement | null;
+        if (!active?.closest(".excalidraw")) return;
         e.preventDefault();
         e.stopImmediatePropagation();
+        dirtyRef.current = false;
+        if (autoSaveTimerRef.current) {
+          clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
         void handleSave();
       }
     };
@@ -245,11 +271,22 @@ export default function ExcalidrawView({ noteId }: { noteId: string }) {
             viewBackgroundColor: scene.appState.viewBackgroundColor,
             gridSize: scene.appState.gridSize,
             theme: isDark ? "dark" : "light",
-            collaborators: [],
+            collaborators: new Map(),
           },
           ...(scene.files ? { files: scene.files } : {}),
         },
-        onChange: () => { /* noop: saves are handled via the Save button */ },
+        onChange: () => {
+          dirtyRef.current = true;
+          const st = useStore.getState();
+          if (!st.autoSaveEnabled) return;
+          if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = setTimeout(() => {
+            autoSaveTimerRef.current = null;
+            if (!dirtyRef.current) return;
+            dirtyRef.current = false;
+            void handleSaveRef.current();
+          }, Math.max(1000, st.autoSaveInterval || 1500));
+        },
         UIOptions: {
           canvasActions: {
             loadScene: false,

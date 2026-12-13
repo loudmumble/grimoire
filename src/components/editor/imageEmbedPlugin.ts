@@ -5,17 +5,17 @@ import type { Node } from "@milkdown/prose/model";
 import { convertFileSrc } from "@/lib/bridge";
 import { useStore } from "@/store";
 
-// Matches ![[filename.ext]] — media embeds (wikilink syntax, not across newlines)
-const IMAGE_EXTS = "png|jpe?g|gif|svg|webp|bmp|ico|avif|tiff";
+// Matches ![[filename.ext]] or ![[filename.ext|alt/width]] — media embeds
+const IMAGE_EXTS = "png|jpe?g|gif|svg|webp|bmp|ico|avif|tiff?";
 const VIDEO_EXTS = "mp4|mkv|avi|mov|webm|flv";
 const AUDIO_EXTS = "mp3|wav|ogg|flac|aac|m4a|wma";
 const DOC_EXTS = "pdf";
 const ALL_MEDIA_RE = new RegExp(
-  `!\\[\\[([^\\]\\n]+\\.(${IMAGE_EXTS}|${VIDEO_EXTS}|${AUDIO_EXTS}|${DOC_EXTS}))\\]\\]`,
+  `!\\[\\[([^\\]\\n|]+\\.(${IMAGE_EXTS}|${VIDEO_EXTS}|${AUDIO_EXTS}|${DOC_EXTS}))(?:\\|[^\\]]*)?\\]\\]`,
   "gi"
 );
 
-const IMAGE_SET = new Set(IMAGE_EXTS.replace(/\?/g, "").split("|").concat(["jpeg"]));
+const IMAGE_SET = new Set(IMAGE_EXTS.replace(/\?/g, "").split("|").concat(["jpeg", "tif"]));
 const VIDEO_SET = new Set(VIDEO_EXTS.split("|"));
 const AUDIO_SET = new Set(AUDIO_EXTS.split("|"));
 const DOC_SET = new Set(DOC_EXTS.split("|"));
@@ -67,6 +67,7 @@ function buildDecorations(doc: Node, refs: MediaPluginRefs): DecorationSet {
   const decorations: Decoration[] = [];
 
   doc.descendants((node, pos) => {
+    if (node.type.name === "code_block") return false;
     // ── 1. Wikilink embeds  ![[file.ext]] ─────────────────────────
     if (node.isText && node.text) {
       ALL_MEDIA_RE.lastIndex = 0;
@@ -74,7 +75,7 @@ function buildDecorations(doc: Node, refs: MediaPluginRefs): DecorationSet {
       while ((match = ALL_MEDIA_RE.exec(node.text)) !== null) {
         const from = pos + match.index;
         const to = from + match[0].length;
-        const filename = match[1];
+        const filename = match[1].trim();
         const ext = filename.split(".").pop() ?? "";
         const mediaType = getMediaType(ext);
         if (!mediaType) continue;
