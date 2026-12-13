@@ -74,8 +74,21 @@ function OutlinePanel({ activeNote }: { activeNote: Note }) {
     const lines = body.split("\n");
     let idx = 0;
     let inCodeBlock = false;
+    let fenceChar = "";
+    let fenceLen = 0;
     for (const line of lines) {
-      if (line.trim().startsWith("```") || line.trim().startsWith("~~~")) { inCodeBlock = !inCodeBlock; continue; }
+      const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        if (!inCodeBlock) {
+          inCodeBlock = true;
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+        } else if (marker[0] === fenceChar && marker.length >= fenceLen && line.trim().slice(marker.length).trim() === "") {
+          inCodeBlock = false;
+        }
+        continue;
+      }
       if (inCodeBlock) continue;
       const m = line.match(/^(#{1,6})\s+(.+)/);
       if (m) {
@@ -1231,6 +1244,7 @@ function CalendarPanel({ activeNote }: { activeNote: Note | null }) {
       const newNote: Note = { id, title, content, path: id, wordCount: 0, createdAt: now, updatedAt: now, tags: ["daily"] };
       if (vp) {
         await writeNote(vp, id, content).catch(console.error);
+        if (useStore.getState().vaultPath !== vp) return;
       }
       useStore.getState().addNote(newNote);
       openNoteRespectingSetting(id);
@@ -1401,7 +1415,11 @@ function TasksPanel({ activeNote }: { activeNote: Note | null }) {
                   aria-label={task.done ? `Mark "${task.text}" incomplete` : `Mark "${task.text}" complete`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    void toggleNoteTask(task.noteId, { line: task.line });
+                    void toggleNoteTask(task.noteId, {
+                      line: task.line + 1,
+                      expectedText: task.text,
+                      expectedDone: task.done,
+                    });
                   }}
                   style={{
                     color: task.done ? "var(--green)" : "var(--muted)",
@@ -1420,7 +1438,7 @@ function TasksPanel({ activeNote }: { activeNote: Note | null }) {
                 <button
                   type="button"
                   style={{ minWidth: 0, flex: 1, textAlign: "left", cursor: "pointer" }}
-                  onClick={() => navigateToNote(task.noteId, task.line)}
+                  onClick={() => navigateToNote(task.noteId, task.line + 1)}
                 >
                   <div style={{ fontSize: 12, color: task.done ? "var(--muted)" : "var(--text)",
                     textDecoration: task.done ? "line-through" : "none",

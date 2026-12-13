@@ -33,4 +33,24 @@ describe("taskToggle", () => {
     expect(toggled1).toContain("- [ ] First real task");
     expect(toggled1).toContain("- [ ] Second real task");
   });
+
+  it("counts and toggles ordered-list and blockquoted tasks consistently", () => {
+    const md = [
+      "1. [ ] Ordered task",
+      "",
+      "> - [ ] Quoted task",
+      "- [ ] Bullet task",
+    ].join("\n");
+
+    expect(toggleTaskAtIndex(md, 0)).toContain("1. [x] Ordered task");
+    expect(toggleTaskAtIndex(md, 1)).toContain("> - [x] Quoted task");
+    expect(toggleTaskAtIndex(md, 2)).toContain("- [x] Bullet task");
+  });
+
+  it("refuses to toggle when expected text or done state no longer matches", () => {
+    const md = "- [ ] Buy milk\n- [x] Walk dog\n";
+    expect(toggleTaskAtLine(md, 1, { text: "Buy milk", done: false })).toContain("- [x] Buy milk");
+    expect(toggleTaskAtLine(md, 1, { text: "Different task", done: false })).toBeNull();
+    expect(toggleTaskAtLine(md, 1, { text: "Buy milk", done: true })).toBeNull();
+  });
 });

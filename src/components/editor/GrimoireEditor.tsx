@@ -363,19 +363,28 @@ function applyParagraphFormat(format: string): void {
           const itemPos = $from.before(listItemDepth);
           tr = tr.setNodeMarkup(itemPos, undefined, { ...listItemNode.attrs, checked: false });
         } else {
-          const matched: Array<{ pos: number; end: number; attrs: Record<string, unknown> }> = [];
+          // Single-pass O(n) leaf list_item detection (nodesBetween visits in pre-order)
+          const stack: Array<{ pos: number; end: number; attrs: Record<string, unknown>; isLeaf: boolean }> = [];
+          const allItems: Array<{ pos: number; end: number; attrs: Record<string, unknown>; isLeaf: boolean }> = [];
           view.state.doc.nodesBetween(from, to, (node, pos) => {
             if (node.type.name === "list_item") {
-              matched.push({ pos, end: pos + node.nodeSize, attrs: node.attrs as Record<string, unknown> });
+              const end = pos + node.nodeSize;
+              while (stack.length > 0 && pos >= stack[stack.length - 1].end) {
+                stack.pop();
+              }
+              if (stack.length > 0) {
+                stack[stack.length - 1].isLeaf = false;
+              }
+              const entry = { pos, end, attrs: node.attrs as Record<string, unknown>, isLeaf: true };
+              stack.push(entry);
+              allItems.push(entry);
             }
             return true;
           });
-          // Only toggle leaf list_items in the selection so nested children don't mutate their parent
-          const leafItems = matched.filter(
-            (item) => !matched.some((other) => other !== item && other.pos > item.pos && other.end <= item.end),
-          );
-          for (const item of leafItems) {
-            tr = tr.setNodeMarkup(item.pos, undefined, { ...item.attrs, checked: false });
+          for (const item of allItems) {
+            if (item.isLeaf) {
+              tr = tr.setNodeMarkup(item.pos, undefined, { ...item.attrs, checked: false });
+            }
           }
         }
         if (tr.docChanged) view.dispatch(tr);
@@ -1320,23 +1329,61 @@ export default function GrimoireEditor({
         if (retries++ < 20) requestAnimationFrame(attemptScroll);
         return;
       }
-      // Editor is ready; clear pending state and scroll
-      useStore.setState({ pendingScrollLine: null, pendingScrollNoteId: null });
       // Adjust line number: search result uses raw file line numbers,
-      // but ProseMirror document starts after frontmatter.
+      // but ProseMirror document starts after frontmatter and collapses
+      // blank lines between blocks into leaf textblocks.
       const fmLineCount = fm ? (fm.match(/\n/g)?.length ?? 0) : 0;
       const targetLine = (line as number) - fmLineCount;
-      if (targetLine < 1) return;
-      const { text, mapping } = buildTextMap(view.state.doc);
-      let currentLine = 1;
-      let pos = 0;
-      for (let i = 0; i < text.length; i++) {
-        if (currentLine === targetLine) {
-          pos = mapping[i];
-          break;
-        }
-        if (text[i] === '\n') currentLine++;
+      if (targetLine < 1) {
+        useStore.setState({ pendingScrollLine: null, pendingScrollNoteId: null });
+        return;
       }
+      const { text, mapping } = buildTextMap(view.state.doc);
+      if (text.length === 0) {
+        if (retries++ < 20) {
+          requestAnimationFrame(attemptScroll);
+        } else {
+          useStore.setState({ pendingScrollLine: null, pendingScrollNoteId: null });
+        }
+        return;
+      }
+
+      // Compute the corresponding 1-based non-blank block index for raw source line
+      const bodyLines = body.split(/\r?\n/);
+      const rawLineIdx = Math.min(targetLine - 1, Math.max(0, bodyLines.length - 1));
+      let nonBlankCount = 0;
+      for (let i = 0; i <= rawLineIdx && i < bodyLines.length; i++) {
+        if (bodyLines[i].trim().length > 0) nonBlankCount++;
+      }
+      const mappedLine = Math.max(1, nonBlankCount);
+
+      // Build start offsets for each line in `text`
+      const lineStarts: number[] = [0];
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] === "\n" && i + 1 < text.length) lineStarts.push(i + 1);
+      }
+
+      const rawTargetText = (bodyLines[rawLineIdx] ?? "")
+        .replace(/^#+\s*/, "")
+        .replace(/^(?:[ \t]*>[ \t]*)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, "")
+        .replace(/\s+\^[A-Za-z0-9_-]+\s*$/, "")
+        .trim()
+        .toLowerCase();
+
+      let pos = 0;
+      if (mappedLine <= lineStarts.length) {
+        pos = mapping[lineStarts[mappedLine - 1]] ?? 0;
+      }
+      // If text match finds an exact line, prefer it (handles multi-line paragraphs/tables)
+      if (rawTargetText.length >= 2) {
+        const textLines = text.split("\n");
+        const exactIdx = textLines.findIndex((l) => l.trim().toLowerCase().includes(rawTargetText));
+        if (exactIdx >= 0 && exactIdx < lineStarts.length) {
+          pos = mapping[lineStarts[exactIdx]] ?? pos;
+        }
+      }
+
+      useStore.setState({ pendingScrollLine: null, pendingScrollNoteId: null });
       if (pos > 0) {
         const tr = view.state.tr.setSelection(TextSelection.create(view.state.doc, pos, pos));
         tr.scrollIntoView();
@@ -1346,7 +1393,7 @@ export default function GrimoireEditor({
     }
     attemptScroll();
     return () => { cancelled = true; };
-  }, [noteId, pendingScrollNoteId, pendingScrollLine, fm, isReadOnly, isSourceMode, vimMode, content]);
+  }, [noteId, pendingScrollNoteId, pendingScrollLine, fm, body, isReadOnly, isSourceMode, vimMode, content]);
 
   // Save & restore scroll/cursor position for Live Preview (Milkdown)
   const isLivePreview = !vimMode && !isReadOnly && !isSourceMode;

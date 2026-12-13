@@ -88,51 +88,89 @@ export default function ExcalidrawView({ noteId }: { noteId: string }) {
     void loadScene();
   }, [loadScene]);
 
-  const handleSave = useCallback(async () => {
-    if (!vaultPath || !notePath || !excalidrawAPIRef.current || saving || sceneError) return;
+  const savingRef = useRef(false);
+  const pendingSaveRef = useRef(false);
+  const pendingSnapshotRef = useRef<string | null>(null);
+  const dirtyRevRef = useRef(0);
+  const savedRevRef = useRef(0);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const serializeCurrentScene = useCallback((): string | null => {
+    if (!excalidrawAPIRef.current || sceneError) return null;
+    const api = excalidrawAPIRef.current as {
+      getSceneElements: () => unknown[];
+      getAppState: () => Record<string, unknown>;
+      getFiles?: () => Record<string, unknown>;
+    };
+    const elements = api.getSceneElements();
+    const appState = api.getAppState();
+    const files = typeof api.getFiles === "function" ? api.getFiles() : scene?.files;
+
+    const sceneData: ExcalidrawScene = {
+      version: 2,
+      type: "excalidraw",
+      source: "grimoire",
+      elements,
+      appState: {
+        viewBackgroundColor: String(appState.viewBackgroundColor || "#ffffff"),
+        gridSize: Number(appState.gridSize) || 20,
+        theme: String(appState.theme || "light"),
+        currentItemFontFamily: Number(appState.currentItemFontFamily),
+      },
+      ...(files && Object.keys(files).length > 0 ? { files } : {}),
+    };
+    return JSON.stringify(sceneData, null, 2);
+  }, [scene, sceneError]);
+
+  const handleSave = useCallback(async (preSerialized?: string | null) => {
+    if (!vaultPath || !notePath || sceneError) return;
     if (useStore.getState().readOnlyNoteIds.includes(noteId)) return;
+
+    if (savingRef.current) {
+      // Queue another pass behind the active write so newer edits are never lost.
+      pendingSaveRef.current = true;
+      if (preSerialized != null) pendingSnapshotRef.current = preSerialized;
+      return;
+    }
+
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
+    let overrideContent: string | null | undefined = preSerialized;
     try {
-      const api = excalidrawAPIRef.current as {
-        getSceneElements: () => unknown[];
-        getAppState: () => Record<string, unknown>;
-        getFiles?: () => Record<string, unknown>;
-      };
-      const elements = api.getSceneElements();
-      const appState = api.getAppState();
-      const files = typeof api.getFiles === "function" ? api.getFiles() : scene?.files;
+      while (true) {
+        pendingSaveRef.current = false;
+        const targetRev = dirtyRevRef.current;
+        const snap = overrideContent ?? pendingSnapshotRef.current;
+        overrideContent = undefined;
+        pendingSnapshotRef.current = null;
+        const content = snap ?? serializeCurrentScene();
+        if (content == null) break;
 
-      const sceneData: ExcalidrawScene = {
-        version: 2,
-        type: "excalidraw",
-        source: "grimoire",
-        elements,
-        appState: {
-          viewBackgroundColor: String(appState.viewBackgroundColor || "#ffffff"),
-          gridSize: Number(appState.gridSize) || 20,
-          theme: String(appState.theme || "light"),
-          currentItemFontFamily: Number(appState.currentItemFontFamily),
-        },
-        ...(files && Object.keys(files).length > 0 ? { files } : {}),
-      };
+        await invoke("write_file", { vault: vaultPath, path: notePath, content });
+        if (targetRev > savedRevRef.current) savedRevRef.current = targetRev;
+        const st = useStore.getState();
+        if (st.vaultPath === vaultPath) {
+          st.updateNote(noteId, { content, updatedAt: Date.now() });
+          st.forceSetNoteContent(noteId, content);
+        }
 
-      const content = JSON.stringify(sceneData, null, 2);
-      await invoke("write_file", { vault: vaultPath, path: notePath, content });
-      const st = useStore.getState();
-      st.updateNote(noteId, { content, updatedAt: Date.now() });
-      st.forceSetNoteContent(noteId, content);
+        if (!pendingSaveRef.current && pendingSnapshotRef.current == null && dirtyRevRef.current <= savedRevRef.current) {
+          break;
+        }
+      }
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
-  }, [vaultPath, notePath, noteId, saving, scene, sceneError]);
+  }, [vaultPath, notePath, noteId, sceneError, serializeCurrentScene]);
 
-  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dirtyRef = useRef(false);
   const handleSaveRef = useRef(handleSave);
   handleSaveRef.current = handleSave;
+  const serializeRef = useRef(serializeCurrentScene);
+  serializeRef.current = serializeCurrentScene;
 
   useEffect(() => {
     return () => {
@@ -140,9 +178,10 @@ export default function ExcalidrawView({ noteId }: { noteId: string }) {
         clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
       }
-      if (dirtyRef.current) {
-        dirtyRef.current = false;
-        void handleSaveRef.current();
+      if (dirtyRevRef.current > savedRevRef.current) {
+        // Snapshot synchronously before Excalidraw unmounts so queued writes have the latest scene.
+        const snapshot = serializeRef.current();
+        void handleSaveRef.current(snapshot);
       }
     };
   }, [noteId]);
@@ -155,7 +194,6 @@ export default function ExcalidrawView({ noteId }: { noteId: string }) {
         if (!active?.closest(".excalidraw")) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        dirtyRef.current = false;
         if (autoSaveTimerRef.current) {
           clearTimeout(autoSaveTimerRef.current);
           autoSaveTimerRef.current = null;
@@ -279,13 +317,12 @@ export default function ExcalidrawView({ noteId }: { noteId: string }) {
         onChange: () => {
           const st = useStore.getState();
           if (st.readOnlyNoteIds.includes(noteId)) return;
-          dirtyRef.current = true;
+          dirtyRevRef.current += 1;
           if (!st.autoSaveEnabled) return;
           if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
           autoSaveTimerRef.current = setTimeout(() => {
             autoSaveTimerRef.current = null;
-            if (!dirtyRef.current) return;
-            dirtyRef.current = false;
+            if (dirtyRevRef.current <= savedRevRef.current) return;
             void handleSaveRef.current();
           }, Math.max(1000, st.autoSaveInterval || 1500));
         },

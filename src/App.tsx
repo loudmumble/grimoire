@@ -1012,11 +1012,11 @@ function App() {
     const unsubUri = api.on("app:uri-action", dispatchUriAction);
     const unsubTarget = api.on("app:open-target", (raw: unknown) => {
       if (!raw || typeof raw !== "object") return;
-      const t = raw as { vault?: string; note?: string };
-      if (!t.note) return;
+      const t = raw as { vault?: string; noteId?: string };
+      if (!t.noteId) return;
       const st = useStore.getState();
       if (!st.vaultPath) return;
-      const norm = t.note.replace(/\\/g, "/").replace(/^\/+/, "");
+      const norm = t.noteId.replace(/\\/g, "/").replace(/^\/+/, "");
       const existing = st.notes.find((n) => n.path === norm || n.id === norm);
       st.navigateToNote(existing ? existing.id : norm);
     });
@@ -2895,8 +2895,13 @@ function App() {
                 }
               };
               if (choice === "mine") {
-                await writeResolved(target.localContent);
-                useStore.getState().forceSetNoteContent(target.noteId, target.localContent);
+                const curSt = useStore.getState();
+                const existingNote = curSt.notes.find((n) => n.id === target.noteId);
+                const liveMine = existingNote
+                  ? await getLiveNoteContent(vp, existingNote).catch(() => target.localContent)
+                  : target.localContent;
+                await writeResolved(liveMine);
+                useStore.getState().forceSetNoteContent(target.noteId, liveMine);
                 useStore.getState().markSaved(target.noteId);
               } else if (choice === "theirs") {
                 await writeResolved(target.remoteContent);
@@ -2960,9 +2965,11 @@ function App() {
               }}
               onRestoredTrash={(restoredPath) => {
                 const st = useStore.getState();
-                if (st.vaultPath) {
-                  void loadVault(st.vaultPath, st.detectAllExtensions, st.showHiddenFolders, st.showHiddenFiles)
+                const capturedVp = st.vaultPath;
+                if (capturedVp) {
+                  void loadVault(capturedVp, st.detectAllExtensions, st.showHiddenFolders, st.showHiddenFiles)
                     .then((loaded) => {
+                      if (useStore.getState().vaultPath !== capturedVp) return;
                       useStore.getState().setNotes(loaded.notes);
                       useStore.getState().setFolders(loaded.folders);
                     })

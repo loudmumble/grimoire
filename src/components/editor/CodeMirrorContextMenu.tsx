@@ -27,6 +27,16 @@ function wrapCmSelection(view: EditorView, open: string, close = open): void {
       changes: { from, to, insert: unwrapped },
       selection: EditorSelection.range(from, from + unwrapped.length),
     });
+  } else if (
+    from >= open.length &&
+    to + close.length <= view.state.doc.length &&
+    view.state.sliceDoc(from - open.length, from) === open &&
+    view.state.sliceDoc(to, to + close.length) === close
+  ) {
+    view.dispatch({
+      changes: { from: from - open.length, to: to + close.length, insert: sel },
+      selection: EditorSelection.range(from - open.length, from - open.length + sel.length),
+    });
   } else {
     const wrapped = `${open}${sel}${close}`;
     view.dispatch({
@@ -39,6 +49,8 @@ function wrapCmSelection(view: EditorView, open: string, close = open): void {
   view.focus();
 }
 
+const EXISTING_BLOCK_PREFIX_RE = /^(?:#{1,6}\s+|-\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+|>\s+)/;
+
 function prefixCmLines(view: EditorView, prefix: string): void {
   const { from, to } = view.state.selection.main;
   const startLine = view.state.doc.lineAt(from);
@@ -49,7 +61,12 @@ function prefixCmLines(view: EditorView, prefix: string): void {
     if (line.text.startsWith(prefix)) {
       changes.push({ from: line.from, to: line.from + prefix.length, insert: "" });
     } else {
-      changes.push({ from: line.from, to: line.from, insert: prefix });
+      const existing = line.text.match(EXISTING_BLOCK_PREFIX_RE);
+      if (existing) {
+        changes.push({ from: line.from, to: line.from + existing[0].length, insert: prefix });
+      } else {
+        changes.push({ from: line.from, to: line.from, insert: prefix });
+      }
     }
   }
   view.dispatch({ changes });
@@ -165,10 +182,13 @@ function CodeMirrorContextMenuOverlay({
         if (!v) return;
         const { from, to } = v.state.selection.main;
         if (from === to) return;
+        const capturedDoc = v.state.doc;
         const text = v.state.sliceDoc(from, to);
-        navigator.clipboard.writeText(text).catch(() => { /* ignore */ });
-        v.dispatch({ changes: { from, to, insert: "" } });
-        v.focus();
+        void navigator.clipboard.writeText(text).then(() => {
+          if (viewRef.current !== v || v.state.doc !== capturedDoc) return;
+          v.dispatch({ changes: { from, to, insert: "" } });
+          v.focus();
+        }).catch(() => { /* clipboard write failed — retain selection */ });
       },
     },
     {

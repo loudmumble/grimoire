@@ -704,7 +704,13 @@ export async function loadVaultPlugins(vaultPath: string): Promise<void> {
     if (!allowLegacyDom) {
       // Default: run vault plugin inside isolated WebWorker sandbox
       try {
-        const handle = await loadSandboxedPlugin(filename, src, perms, makeAPI);
+        const handle = await loadSandboxedPlugin(
+          filename,
+          src,
+          perms,
+          makeAPI,
+          (id) => !disabled.has(id) && !sandboxedHandles.has(id),
+        );
         if (disabled.has(handle.id) || sandboxedHandles.has(handle.id)) {
           handle.terminate();
           continue;

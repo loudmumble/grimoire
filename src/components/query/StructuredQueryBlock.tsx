@@ -373,7 +373,11 @@ export default function StructuredQueryBlock({
                   aria-label={task.done ? `Mark "${task.text}" incomplete` : `Mark "${task.text}" complete`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    void toggleNoteTask(task.noteId, { line: task.line });
+                    void toggleNoteTask(task.noteId, {
+                      line: task.line + 1,
+                      expectedText: task.text,
+                      expectedDone: task.done,
+                    });
                   }}
                   style={{
                     background: "transparent",

@@ -70,6 +70,7 @@ function buildDecorations(doc: Node, refs: MediaPluginRefs): DecorationSet {
     if (node.type.name === "code_block") return false;
     // ── 1. Wikilink embeds  ![[file.ext]] ─────────────────────────
     if (node.isText && node.text) {
+      if (node.marks.some((m) => m.type.name === "inlineCode" || m.type.name === "code")) return;
       ALL_MEDIA_RE.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = ALL_MEDIA_RE.exec(node.text)) !== null) {

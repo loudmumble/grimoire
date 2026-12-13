@@ -168,9 +168,14 @@ export async function moveToTrash(vaultPath: string, relPath: string): Promise<T
   const destFull = resolveCanonicalVaultPath(vaultPath, `.trash/${id}`);
   const metaFull = resolveCanonicalVaultPath(vaultPath, `.trash/${id}.meta.json`);
 
-  await fsp.rename(srcFull, destFull);
   const meta: TrashEntry = { id, originalPath: normRel, deletedAt: now, size: stat.size };
   await atomicWriteLocal(metaFull, JSON.stringify(meta, null, 2));
+  try {
+    await fsp.rename(srcFull, destFull);
+  } catch (err) {
+    await fsp.unlink(metaFull).catch(() => undefined);
+    throw err;
+  }
   return meta;
 }
 

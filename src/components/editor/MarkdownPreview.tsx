@@ -774,7 +774,15 @@ export default function MarkdownPreview({ noteId, content, onWikilinkClick }: Ma
         const st = useStore.getState();
         const targetNoteId = noteId ?? st.activeTabId ?? st.activeNoteId;
         if (!Number.isNaN(taskIndex) && targetNoteId && !st.readOnlyNoteIds.includes(targetNoteId)) {
-          void toggleNoteTask(targetNoteId, { taskIndex });
+          const desiredChecked = checkbox.checked;
+          void toggleNoteTask(targetNoteId, { taskIndex })
+            .then((ok) => {
+              if (!ok) checkbox.checked = !desiredChecked;
+            })
+            .catch((err) => {
+              checkbox.checked = !desiredChecked;
+              console.error("Failed to toggle task:", err);
+            });
         } else {
           e.preventDefault();
         }

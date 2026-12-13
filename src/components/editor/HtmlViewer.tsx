@@ -15,28 +15,37 @@ import {
 
 interface HtmlViewerProps {
   noteId: string;
+  readOnlyOverride?: boolean;
 }
 
 type ViewMode = "preview" | "split" | "source";
 
-export default function HtmlViewer({ noteId }: HtmlViewerProps) {
+export default function HtmlViewer({ noteId, readOnlyOverride = false }: HtmlViewerProps) {
   const vaultPath = useStore((s) => s.vaultPath);
   const notes = useStore((s) => s.notes);
   const theme = useStore((s) => s.theme);
   const autoSaveEnabled = useStore((s) => s.autoSaveEnabled);
   const autoSaveInterval = useStore((s) => s.autoSaveInterval);
-  const isReadOnly = useStore((s) => s.readOnlyNoteIds.includes(noteId));
+  const isReadOnly = useStore((s) => s.readOnlyNoteIds.includes(noteId)) || readOnlyOverride;
+  const mirroredContent = useStore((s) => (readOnlyOverride ? s.noteContent.get(noteId) : undefined));
   const externalVersion = useStore((s) => s.externalVersions[noteId] ?? 0);
   const note = notes.find((n) => n.id === noteId);
   const notePath = note?.path ?? null;
 
   const isMobile = getBridge().isMobile;
-  const [mode, setMode] = useState<ViewMode>(isMobile ? "preview" : "split");
+  const [mode, setMode] = useState<ViewMode>(isMobile || readOnlyOverride ? "preview" : "split");
   const [source, setSource] = useState("");
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [hasUnsaved, setHasUnsaved] = useState(false);
+
+  useEffect(() => {
+    if (readOnlyOverride && typeof mirroredContent === "string") {
+      setSource(mirroredContent);
+      setLoadState("ready");
+    }
+  }, [readOnlyOverride, mirroredContent]);
 
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -46,6 +55,8 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadGenRef = useRef(0);
   const latestSourceRef = useRef("");
+  const latestNoteIdRef = useRef(noteId);
+  latestNoteIdRef.current = noteId;
   const revisionRef = useRef(0);
   const savedRevisionRef = useRef(0);
 
@@ -470,14 +481,21 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
                 disabled: isReadOnly || !hasSel,
                 onClick: () => {
                   if (!ta || isReadOnly || !hasSel) return;
-                  const selText = source.slice(start, end);
-                  navigator.clipboard.writeText(selText).catch(() => { /* ignore */ });
-                  const next = source.slice(0, start) + source.slice(end);
-                  handleChange(next);
-                  requestAnimationFrame(() => {
-                    ta.focus();
-                    ta.selectionStart = ta.selectionEnd = start;
-                  });
+                  const capturedSource = source;
+                  const capturedNoteId = noteId;
+                  const selText = capturedSource.slice(start, end);
+                  void navigator.clipboard.writeText(selText).then(() => {
+                    if (latestNoteIdRef.current !== capturedNoteId) return;
+                    if (latestSourceRef.current !== capturedSource) return;
+                    const next = capturedSource.slice(0, start) + capturedSource.slice(end);
+                    handleChange(next);
+                    requestAnimationFrame(() => {
+                      if (textareaRef.current === ta) {
+                        ta.focus();
+                        ta.selectionStart = ta.selectionEnd = start;
+                      }
+                    });
+                  }).catch(() => { /* clipboard write failed — retain source unchanged */ });
                 },
               },
               {

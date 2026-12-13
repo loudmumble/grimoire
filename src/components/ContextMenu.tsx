@@ -26,18 +26,23 @@ function SubMenu({
   parentRect,
   onMouseEnterMenu,
   onMouseLeaveMenu,
+  onCloseSelf,
 }: {
   items: MenuItemDef[];
   parentRect: DOMRect;
   onMouseEnterMenu?: () => void;
   onMouseLeaveMenu?: () => void;
+  onCloseSelf?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>(() => ({
     left: parentRect.right - 2,
     top: parentRect.top,
   }));
-  const [focusedIndex, setFocusedIndex] = useState(-1);
+  const actionableIndices = items
+    .map((item, idx) => (!item.separator && !item.disabled ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const [focusedIndex, setFocusedIndex] = useState(() => actionableIndices[0] ?? -1);
   const [openSubmenuIndex, setOpenSubmenuIndex] = useState<number | null>(null);
 
   useLayoutEffect(() => {
@@ -59,6 +64,56 @@ function SubMenu({
 
     setPos({ left, top });
   }, [parentRect.left, parentRect.right, parentRect.top, parentRect.bottom]);
+
+  useEffect(() => {
+    // Only handle keys when this submenu is the deepest open menu layer
+    if (openSubmenuIndex !== null) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (actionableIndices.length === 0) return;
+        setFocusedIndex((prev) => {
+          const curPos = actionableIndices.indexOf(prev);
+          const next = curPos < actionableIndices.length - 1 ? curPos + 1 : 0;
+          return actionableIndices[next];
+        });
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (actionableIndices.length === 0) return;
+        setFocusedIndex((prev) => {
+          const curPos = actionableIndices.indexOf(prev);
+          const next = curPos > 0 ? curPos - 1 : actionableIndices.length - 1;
+          return actionableIndices[next];
+        });
+      } else if (e.key === "ArrowRight") {
+        const cur = items[focusedIndex];
+        if (cur?.submenu && !cur.disabled) {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpenSubmenuIndex(focusedIndex);
+        }
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseSelf?.();
+      } else if (e.key === "Enter" || e.key === " ") {
+        const cur = items[focusedIndex];
+        if (cur && !cur.disabled) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (cur.submenu) {
+            setOpenSubmenuIndex(focusedIndex);
+          } else {
+            cur.onClick?.();
+          }
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKey, true);
+    return () => window.removeEventListener("keydown", handleKey, true);
+  }, [items, actionableIndices, focusedIndex, openSubmenuIndex, onCloseSelf]);
 
   return (
     <div
@@ -198,6 +253,7 @@ function MenuItem({
           parentRect={ref.current.getBoundingClientRect()}
           onMouseEnterMenu={() => clearTimeout(timeoutRef.current)}
           onMouseLeaveMenu={handleMouseLeave}
+          onCloseSelf={onCloseSubmenu}
         />
       )}
     </div>
@@ -346,6 +402,8 @@ function DesktopContextMenu({ x, y, items, onClose }: ContextMenuProps) {
         onClose();
         return;
       }
+      // When a submenu is open, let the deepest open SubMenu handle navigation & activation
+      if (openSubmenuIndex !== null) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
         if (actionableIndices.length === 0) return;
@@ -368,12 +426,7 @@ function DesktopContextMenu({ x, y, items, onClose }: ContextMenuProps) {
           e.preventDefault();
           setOpenSubmenuIndex(focusedIndex);
         }
-      } else if (e.key === "ArrowLeft") {
-        if (openSubmenuIndex !== null) {
-          e.preventDefault();
-          setOpenSubmenuIndex(null);
-        }
-      } else if (e.key === "Enter") {
+      } else if (e.key === "Enter" || e.key === " ") {
         const cur = wrappedItems[focusedIndex];
         if (cur && !cur.disabled) {
           e.preventDefault();

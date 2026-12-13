@@ -36,9 +36,13 @@ export function buildRenamedPath(currentPath: string, newTitle: string): string 
   const filename = lastSlash >= 0 ? currentPath.slice(lastSlash + 1) : currentPath;
   const lastDot = filename.lastIndexOf(".");
   const ext = lastDot > 0 ? filename.slice(lastDot) : ".md";
-  const cleanTitle = newTitle.replace(/[/\\]/g, "-").trim();
-  if (ext && cleanTitle.toLowerCase().endsWith(ext.toLowerCase())) {
-    return `${dir}${cleanTitle}`;
+  const cleanTitle = newTitle
+    .replace(/[/\\]/g, "-")
+    .replace(/[<>:"|?*]/g, "")
+    .trim();
+  const safeTitle = cleanTitle || "Untitled";
+  if (ext && safeTitle.toLowerCase().endsWith(ext.toLowerCase())) {
+    return `${dir}${safeTitle}`;
   }
-  return `${dir}${cleanTitle}${ext}`;
+  return `${dir}${safeTitle}${ext}`;
 }

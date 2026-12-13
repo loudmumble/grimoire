@@ -1468,7 +1468,7 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
   const newFolderInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const isTagSearch = debouncedSearch.trim().startsWith("#");
-  const noteMeta = useStore((s) => (isTagSearch ? s.noteMeta : EMPTY_NOTE_META));
+  const noteMeta = useStore((s) => (view === "tags" || isTagSearch ? s.noteMeta : EMPTY_NOTE_META));
 
   useEffect(() => {
     const handleFocusSearch = () => {
@@ -1483,14 +1483,18 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
 
   const prevHiddenFolders = useRef(showHiddenFolders);
   const prevHiddenFiles = useRef(showHiddenFiles);
+  const reloadSeq = useRef(0);
 
   useEffect(() => {
     if (prevHiddenFolders.current !== showHiddenFolders || prevHiddenFiles.current !== showHiddenFiles) {
       prevHiddenFolders.current = showHiddenFolders;
       prevHiddenFiles.current = showHiddenFiles;
       if (vaultPath) {
-        loadVault(vaultPath, useStore.getState().detectAllExtensions, showHiddenFolders, showHiddenFiles)
+        const seq = ++reloadSeq.current;
+        const capturedVp = vaultPath;
+        loadVault(capturedVp, useStore.getState().detectAllExtensions, showHiddenFolders, showHiddenFiles)
           .then(({ notes: loaded, folders }) => {
+            if (seq !== reloadSeq.current || useStore.getState().vaultPath !== capturedVp) return;
             useStore.getState().setNotes(loaded);
             useStore.getState().setFolders(folders);
           })
@@ -1589,7 +1593,7 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
   async function handleRename(note: Note, newTitle: string) {
     if (!vaultPath) return;
     const newPath = buildRenamedPath(note.path, newTitle);
-    const collision = newPath !== note.path && notes.some((n) => n.path.toLowerCase() === newPath.toLowerCase());
+    const collision = newPath !== note.path && notes.some((n) => n.id !== note.id && n.path.toLowerCase() === newPath.toLowerCase());
     if (collision) {
       await appAlert(`A file named "${newPath}" already exists.`);
       return;

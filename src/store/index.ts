@@ -941,6 +941,7 @@ export const useStore = create<GrimoireState>()(
           const nextLoaded = new Set(s.loadedNoteIds); nextLoaded.delete(id);
           const nextContent = new Map(s.noteContent); nextContent.delete(id);
           const nextMeta = new Map(s.noteMeta); nextMeta.delete(id);
+          const wasCurrent = s.navigationHistory[s.navigationIndex] === id;
           let removedAtOrBefore = 0;
           const nextHistory: string[] = [];
           for (let i = 0; i < s.navigationHistory.length; i++) {
@@ -950,9 +951,13 @@ export const useStore = create<GrimoireState>()(
               removedAtOrBefore++;
             }
           }
-          const nextNavIndex = nextHistory.length === 0
+          let nextNavIndex = nextHistory.length === 0
             ? -1
             : Math.max(0, Math.min(s.navigationIndex - removedAtOrBefore, nextHistory.length - 1));
+          if (wasCurrent && nextActiveTab) {
+            const replacementIdx = nextHistory.lastIndexOf(nextActiveTab);
+            if (replacementIdx >= 0) nextNavIndex = replacementIdx;
+          }
           return {
             noteMeta: nextMeta,
             notes: s.notes.filter((n) => n.id !== id),

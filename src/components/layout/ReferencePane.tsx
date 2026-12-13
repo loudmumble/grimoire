@@ -29,9 +29,10 @@ interface ReferencePaneProps {
 }
 
 export default function ReferencePane({ noteId, content, contentReady, editorKey, onChange }: ReferencePaneProps) {
-  const { notes, setSplitNoteId } = useStore(useShallow((s) => ({
+  const { notes, setSplitNoteId, activeId } = useStore(useShallow((s) => ({
     notes: s.notes,
     setSplitNoteId: s.setSplitNoteId,
+    activeId: s.activeTabId ?? s.activeNoteId,
   })));
 
   const note = notes.find((n) => n.id === noteId);
@@ -83,7 +84,11 @@ export default function ReferencePane({ noteId, content, contentReady, editorKey
           </React.Suspense>
         ) : isHtml ? (
           <React.Suspense fallback={<div style={styles.loading}>Loading HTML visual…</div>}>
-            <HtmlViewer key={noteId} noteId={noteId} />
+            <HtmlViewer
+              key={`${noteId}:${activeId === noteId ? "ro" : "rw"}`}
+              noteId={noteId}
+              readOnlyOverride={activeId === noteId}
+            />
           </React.Suspense>
         ) : contentReady ? (
           <GrimoireEditor key={editorKey} noteId={noteId} content={content} onChange={onChange} />

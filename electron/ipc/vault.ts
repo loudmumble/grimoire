@@ -1009,7 +1009,7 @@ export function registerVaultHandlers() {
       type NamedPageSize = typeof validPageSizes[number];
       const pageSize: NamedPageSize | { width: number; height: number } =
         args.pageSize === "Ledger"
-          ? { width: 11, height: 17 }
+          ? { width: 17, height: 11 }
           : validPageSizes.includes(args.pageSize as NamedPageSize)
             ? (args.pageSize as NamedPageSize)
             : "A4";

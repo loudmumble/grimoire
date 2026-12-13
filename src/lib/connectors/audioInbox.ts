@@ -170,6 +170,7 @@ export async function processAudioInbox(
         externalId: `audio:${file.path}`,
         title: stem,
         folder: targetFolder,
+        createdAt: new Date().toISOString(),
         tags: ["audio", "transcript"],
         audioEmbedPath: file.path,
         summary: summary || undefined,
