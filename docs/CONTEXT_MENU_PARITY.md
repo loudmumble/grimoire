@@ -68,3 +68,8 @@ link offers Open link and Copy URL.
 - Export to PDF is enabled for Markdown notes and disabled for other files.
 - Desktop-only items (Open in new window, Show in system explorer, Copy system
   path) are hidden on Android.
+- In Vim mode, Find and Replace are hidden (Vim has its own `/` search).
+- A locked (read-only) note offers nothing that rewrites its content (Merge,
+  Add file property), and those actions refuse a locked note.
+- Creating files from a menu (New canvas, Create note from a link) never
+  replaces a file that already exists on disk.

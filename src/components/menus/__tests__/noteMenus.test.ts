@@ -151,6 +151,22 @@ describe("context menu parity (negative)", () => {
     expect(byId(items, "tab.close-right")?.disabled).toBe(true);
   });
 
+  it("Vim mode hides Find and Replace (Vim has its own search)", () => {
+    for (const surface of ["tab", "more", "editor"] as NoteMenuSurface[]) {
+      const got = ids(build(surface, { vimActive: true }));
+      expect(got, surface).not.toContain("file.find");
+      expect(got, surface).not.toContain("file.replace");
+    }
+  });
+
+  it("a locked note offers nothing that rewrites its content", () => {
+    for (const surface of SURFACES) {
+      const got = ids(build(surface, { locked: true }));
+      expect(got, surface).not.toContain("file.merge");
+      expect(got, surface).not.toContain("file.add-property");
+    }
+  });
+
   it("pinned tab offers Unpin, not Pin", () => {
     expect(byId(build("tab", { pinned: true }), "tab.pin")?.label).toBe("Unpin");
     expect(byId(build("tab", { pinned: false }), "tab.pin")?.label).toBe("Pin");
@@ -161,12 +177,12 @@ describe("link menu", () => {
   const notes = [note("Projects/Alpha.md")];
 
   it("resolved wikilink offers every open option", () => {
-    expect(ids(normalizeMenuItems(buildLinkMenu({ kind: "wikilink", target: "Alpha" }, notes, false))))
+    expect(ids(normalizeMenuItems(buildLinkMenu({ kind: "wikilink", target: "Alpha", raw: "Alpha" }, notes, false))))
       .toEqual(["link.open", "link.open-tab", "link.open-right", "link.open-window", "link.copy"]);
   });
 
   it("NEGATIVE: unresolved wikilink offers Create, never Open", () => {
-    const got = ids(normalizeMenuItems(buildLinkMenu({ kind: "wikilink", target: "Missing" }, notes, false)));
+    const got = ids(normalizeMenuItems(buildLinkMenu({ kind: "wikilink", target: "Missing", raw: "Missing" }, notes, false)));
     expect(got).toContain("link.create");
     expect(got.some((id) => id.startsWith("link.open"))).toBe(false);
   });
@@ -181,7 +197,7 @@ describe("link menu", () => {
   });
 
   it("NEGATIVE: Open in new window is hidden on mobile", () => {
-    expect(ids(normalizeMenuItems(buildLinkMenu({ kind: "wikilink", target: "Alpha" }, notes, true)))).not.toContain("link.open-window");
+    expect(ids(normalizeMenuItems(buildLinkMenu({ kind: "wikilink", target: "Alpha", raw: "Alpha" }, notes, true)))).not.toContain("link.open-window");
   });
 });
 

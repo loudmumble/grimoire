@@ -199,13 +199,15 @@ function CodeMirrorContextMenuOverlay({
   noteId?: string;
   onClose: () => void;
 }) {
-  const { aiPromptPresets, inlineAI, notes, activeNoteId, starredNoteIds, editorMode } = useStore(useShallow((s) => ({
+  const { aiPromptPresets, inlineAI, notes, activeNoteId, starredNoteIds, editorMode, vimMode, readOnlyNoteIds } = useStore(useShallow((s) => ({
     aiPromptPresets: s.aiPromptPresets,
     inlineAI: s.inlineAI,
     notes: s.notes,
     activeNoteId: s.activeTabId ?? s.activeNoteId,
     starredNoteIds: s.starredNoteIds,
     editorMode: s.editorMode,
+    vimMode: s.vimMode,
+    readOnlyNoteIds: s.readOnlyNoteIds,
   })));
   const { addToast, removeToast } = useToast();
 
@@ -285,6 +287,9 @@ function CodeMirrorContextMenuOverlay({
         mobile,
         starred: starredNoteIds.includes(targetNote.id),
         editorMode,
+        // This menu serves Source and Vim; Vim is the editor outside Source mode.
+        vimActive: vimMode && editorMode !== "source",
+        locked: readOnlyNoteIds.includes(targetNote.id),
       })
     : [];
   const baseItems: MenuItemDef[] = [

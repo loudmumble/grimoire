@@ -8,14 +8,24 @@
  * Reading mode. This inserts one empty paragraph per extra blank line, using
  * the same rule as the editor, so both modes line up.
  *
- * Only gaps between top-level blocks count: a gap next to a list item or an
- * indented line is left alone, because inserting HTML there would split the
- * list (the editor treats a list as one block and adds nothing inside it).
- * Call this after fenced code has been swapped for placeholders.
+ * Only gaps between top-level blocks count. A gap INSIDE a list (list or
+ * indented lines on both sides) is left alone, because inserting HTML there
+ * would split the list; the editor treats a list as one block and adds
+ * nothing inside it. Gaps before or after a list are block boundaries and do
+ * get the empty paragraphs, as in the editor.
+ *
+ * Raw HTML blocks that may contain blank lines (<pre>, <script>, <style>,
+ * <textarea>, <!-- -->) are copied through untouched: markup inserted there
+ * would reach the rendered block. Call this after fenced code has been
+ * swapped for placeholders.
  */
 export const READING_BLANK_LINE_HTML = '<p class="grimoire-blank-line"><br></p>';
 
 const LIST_OR_INDENT_RE = /^(?:[ \t]+\S|[-*+][ \t]|\d+[.)][ \t])/;
+
+/** CommonMark HTML blocks that only end at their closing tag (types 1 and 2). */
+const RAW_HTML_OPEN_RE = /^ {0,3}<(pre|script|style|textarea)(?:\s|>|$)/i;
+const HTML_COMMENT_OPEN_RE = /^ {0,3}<!--/;
 
 export function materializeReadingBlankLines(markdown: string): string {
   const lines = markdown.split("\n");
@@ -23,6 +33,17 @@ export function materializeReadingBlankLines(markdown: string): string {
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
+    // Copy raw HTML blocks verbatim up to and including their end line.
+    const tag = line.match(RAW_HTML_OPEN_RE)?.[1];
+    const endRe = tag ? new RegExp(`</${tag}>`, "i") : HTML_COMMENT_OPEN_RE.test(line) ? /-->/ : null;
+    if (endRe) {
+      let j = i;
+      while (j < lines.length && !endRe.test(j === i ? line.replace(/^ {0,3}<!--/, "") : lines[j])) j++;
+      const end = Math.min(j, lines.length - 1);
+      for (let k = i; k <= end; k++) out.push(lines[k]);
+      i = end + 1;
+      continue;
+    }
     if (line.trim() !== "") { out.push(line); i++; continue; }
     // Measure the blank run.
     let j = i;
@@ -32,7 +53,8 @@ export function materializeReadingBlankLines(markdown: string): string {
     const next = j < lines.length ? lines[j] : null;
     const between = prev !== null && next !== null;
     const extra = run - 1;
-    if (between && extra > 0 && !LIST_OR_INDENT_RE.test(prev) && !LIST_OR_INDENT_RE.test(next)) {
+    const insideList = between && LIST_OR_INDENT_RE.test(prev) && LIST_OR_INDENT_RE.test(next);
+    if (between && extra > 0 && !insideList) {
       out.push("");
       for (let k = 0; k < extra; k++) { out.push(READING_BLANK_LINE_HTML, ""); }
     } else {

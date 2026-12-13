@@ -10,7 +10,7 @@ vi.mock("@/store", () => ({ useStore: { getState: () => ({}) } }));
 
 import {
   grimoireUrl, absoluteNotePath, resolveLinkTarget, tabsToCloseForOthers, tabsToCloseToRight,
-  tabsToCloseAll, addFrontmatterProperty, deleteConfirmMessage, nextUntitledPath,
+  tabsToCloseAll, addFrontmatterProperty, yamlScalar, deleteConfirmMessage, nextUntitledPath,
 } from "@/lib/noteActions";
 import { linkAtOffset, wikilinkNoteTarget } from "@/lib/linkAtOffset";
 import type { Note } from "@/store";
@@ -68,6 +68,25 @@ describe("addFrontmatterProperty", () => {
   it("creates frontmatter when there is none", () => {
     expect(addFrontmatterProperty("body", "k", "v")).toBe("---\nk: v\n---\n\nbody");
   });
+  it("fills empty frontmatter instead of adding a second block", () => {
+    expect(addFrontmatterProperty("---\n---\nbody", "k", "v")).toBe("---\nk: v\n---\nbody");
+  });
+  it("NEGATIVE: a horizontal rule in the body is not taken as the closing ---", () => {
+    expect(addFrontmatterProperty("---\na: 1\n---\ntext\n\n---\nmore", "b", "2"))
+      .toBe("---\na: 1\nb: 2\n---\ntext\n\n---\nmore");
+  });
+  it("quotes values YAML would misread", () => {
+    expect(yamlScalar("#project")).toBe('"#project"');
+    expect(yamlScalar("a: b")).toBe('"a: b"');
+    expect(yamlScalar("yes")).toBe('"yes"');
+    expect(yamlScalar("")).toBe('""');
+    expect(addFrontmatterProperty("body", "tag", "#x")).toBe('---\ntag: "#x"\n---\n\nbody');
+  });
+  it("NEGATIVE: leaves ordinary values unquoted", () => {
+    expect(yamlScalar("done")).toBe("done");
+    expect(yamlScalar("Jane Doe")).toBe("Jane Doe");
+    expect(yamlScalar("http://x.test/a")).toBe("http://x.test/a");
+  });
   it("NEGATIVE: never drops the note body", () => {
     expect(addFrontmatterProperty("---\na: 1\n---\n# H\n\ntext", "b", "2")).toContain("# H\n\ntext");
   });
@@ -95,7 +114,7 @@ describe("nextUntitledPath", () => {
 describe("linkAtOffset (Source and Vim mode)", () => {
   const line = "See [[Alpha#Intro|the intro]] and [site](https://a.test/x) or https://b.test/y.";
   it("finds a wikilink under the cursor, without heading or alias", () => {
-    expect(linkAtOffset(line, line.indexOf("Alpha"))).toEqual({ kind: "wikilink", target: "Alpha" });
+    expect(linkAtOffset(line, line.indexOf("Alpha"))).toEqual({ kind: "wikilink", target: "Alpha", raw: "Alpha#Intro" });
   });
   it("finds a Markdown link URL and a bare URL", () => {
     expect(linkAtOffset(line, line.indexOf("site"))).toEqual({ kind: "url", url: "https://a.test/x" });

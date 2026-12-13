@@ -208,6 +208,15 @@ await page.locator(".grimoire-reader-mode p").first().click({ button: "right" })
 await page.waitForTimeout(300);
 const sheetIds = await page.evaluate(() => [...document.querySelectorAll('[role="menu"] [data-menu-id]')].map((e) => e.getAttribute("data-menu-id")));
 expectAll(sheetIds, ["reading.export-pdf", "reading.file"], "mobile sheet: Reading menu has Export to PDF and File");
+// data-platform="mobile" is also what the menu builders treat as Android, so
+// desktop-only items must be gone. Expand File and Copy path to see them all.
+await page.locator('[role="menu"] [data-menu-id="reading.file"]').click();
+await page.waitForTimeout(150);
+await page.locator('[role="menu"] [data-menu-id="file.copy-path"]').click();
+await page.waitForTimeout(150);
+const expandedIds = await page.evaluate(() => [...document.querySelectorAll('[role="menu"] [data-menu-id]')].map((e) => e.getAttribute("data-menu-id")));
+expectAll(expandedIds, ["file.rename", "file.copy-url", "file.copy-vault-path", "file.open-default-app"], "mobile sheet: File submenu expands with shared items");
+expectNone(expandedIds, ["open.window", "file.show-in-explorer", "file.copy-abs-path", "link.open-window"], "mobile sheet: desktop-only items are hidden");
 const pad = await page.evaluate(() => getComputedStyle(document.querySelector(".grimoire-reading-view")).paddingLeft);
 check(pad === "16px", "mobile: Reading view uses the mobile editor padding", pad);
 const innerPad = await page.evaluate(() => getComputedStyle(document.querySelector(".grimoire-reading-view .grimoire-prose")).paddingLeft);

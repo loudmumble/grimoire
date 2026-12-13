@@ -73,10 +73,25 @@ describe("materializeReadingBlankLines", () => {
     expect(materializeReadingBlankLines("\n\n\na\n\n\n")).toBe("\n\n\na\n\n\n");
   });
 
-  it("NEGATIVE: does not split lists or indented content", () => {
+  it("NEGATIVE: does not split lists (gaps inside a list)", () => {
     expect(blanks(materializeReadingBlankLines("- a\n\n\n- b"))).toBe(0);
     expect(blanks(materializeReadingBlankLines("1. a\n\n\n\n2. b"))).toBe(0);
-    expect(blanks(materializeReadingBlankLines("para\n\n\n    indented"))).toBe(0);
+    expect(blanks(materializeReadingBlankLines("- a\n\n\n  continued"))).toBe(0);
+  });
+
+  it("keeps extra gaps before and after a list, like the editor", () => {
+    expect(blanks(materializeReadingBlankLines("intro\n\n\n- item"))).toBe(1);
+    expect(blanks(materializeReadingBlankLines("- item\n\n\n\nafter"))).toBe(2);
+  });
+
+  it("NEGATIVE: never inserts markup inside raw HTML blocks", () => {
+    for (const md of ["<pre>\na\n\n\nb\n</pre>", "<!--\na\n\n\nb\n-->", "<script>\nx\n\n\ny\n</script>"]) {
+      expect(materializeReadingBlankLines(md), md).toBe(md);
+    }
+  });
+
+  it("still handles gaps after a raw HTML block ends", () => {
+    expect(blanks(materializeReadingBlankLines("<pre>\na\n</pre>\n\n\nafter"))).toBe(1);
   });
 
   it("treats whitespace-only lines as blank", () => {

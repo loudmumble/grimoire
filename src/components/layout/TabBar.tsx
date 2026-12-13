@@ -34,6 +34,8 @@ export default function TabBar({ onNewNote }: TabBarProps) {
     lastRightSidebarTab,
     newTabBehavior,
     editorMode,
+    vimMode,
+    readOnlyNoteIds,
   } = useStore(useShallow((s) => ({
     notes: s.notes,
     openTabs: s.openTabs,
@@ -50,6 +52,8 @@ export default function TabBar({ onNewNote }: TabBarProps) {
     lastRightSidebarTab: s.lastRightSidebarTab,
     newTabBehavior: s.newTabBehavior,
     editorMode: s.editorMode,
+    vimMode: s.vimMode,
+    readOnlyNoteIds: s.readOnlyNoteIds,
   })));
 
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -108,9 +112,11 @@ export default function TabBar({ onNewNote }: TabBarProps) {
         editorMode,
         hasOtherTabs: unpinned.some((id) => id !== noteId),
         hasTabsToRight: idx >= 0 && openTabs.slice(idx + 1).some((id) => !pinnedTabIds.includes(id)),
+        vimActive: vimMode && editorMode === "edit" && !readOnlyNoteIds.includes(noteId),
+        locked: readOnlyNoteIds.includes(noteId),
       });
     },
-    [notes, openTabs, pinnedTabIds, starredNoteIds, isPinned, editorMode],
+    [notes, openTabs, pinnedTabIds, starredNoteIds, isPinned, editorMode, vimMode, readOnlyNoteIds],
   );
 
   const visibleTabs = useMemo(() => {

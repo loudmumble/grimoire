@@ -51,11 +51,13 @@ export interface NoteMenuOptions {
   hasOtherTabs?: boolean;
   /** More/tab: whether the live preview pane is open beside the editor. */
   showPreview?: boolean;
+  /** Vim mode is editing this note: it has its own search, so Find/Replace are hidden. */
+  vimActive?: boolean;
+  /** The note is locked (read-only): items that rewrite its content are hidden. */
+  locked?: boolean;
 }
 
-function isMarkdown(path: string): boolean {
-  return /\.(md|markdown)$/i.test(path);
-}
+const isMarkdown = A.isMarkdownPath;
 
 function copyPathSubmenu(note: Note, mobile: boolean): MenuItemDef {
   return {
@@ -139,7 +141,7 @@ export function buildNoteFileMenu(o: NoteMenuOptions): MenuItemDef[] {
     id: "file.merge",
     label: "Merge entire file with...",
     icon: <Merge size={I} />,
-    hidden: !md,
+    hidden: !md || o.locked,
     onClick: () => { void A.mergeNoteWithPrompt(note); },
   };
   const system: MenuItemDef[] = [
@@ -192,12 +194,12 @@ export function buildNoteFileMenu(o: NoteMenuOptions): MenuItemDef[] {
     move,
     bookmark,
     merge,
-    { id: "file.add-property", label: "Add file property", icon: <FilePlus size={I} />, hidden: !md, onClick: () => { void A.addNotePropertyWithPrompt(note); } },
+    { id: "file.add-property", label: "Add file property", icon: <FilePlus size={I} />, hidden: !md || o.locked, onClick: () => { void A.addNotePropertyWithPrompt(note); } },
     SEP,
     exportPdf,
     SEP,
-    { id: "file.find", label: "Find...", icon: <Search size={I} />, shortcut: "Ctrl+F", hidden: viewer, onClick: () => A.openFindBar(note.id, false) },
-    { id: "file.replace", label: "Replace...", icon: <Replace size={I} />, shortcut: "Ctrl+H", hidden: viewer || !md, onClick: () => A.openFindBar(note.id, true) },
+    { id: "file.find", label: "Find...", icon: <Search size={I} />, shortcut: "Ctrl+F", hidden: viewer || o.vimActive, onClick: () => A.openFindBar(note.id, false) },
+    { id: "file.replace", label: "Replace...", icon: <Replace size={I} />, shortcut: "Ctrl+H", hidden: viewer || !md || o.vimActive, onClick: () => A.openFindBar(note.id, true) },
     SEP,
     copyPathSubmenu(note, mobile),
     SEP,
@@ -233,7 +235,8 @@ export function buildTabMenu(o: NoteMenuOptions): MenuItemDef[] {
 }
 
 export type LinkAtPointer =
-  | { kind: "wikilink"; target: string }
+  /** `target` is the note name; `raw` keeps any #heading / #^block. */
+  | { kind: "wikilink"; target: string; raw: string }
   | { kind: "url"; url: string };
 
 /** The link under a right-click in rendered content (Edit or Reading mode). */
@@ -241,8 +244,9 @@ export function linkFromElement(el: Element | null): LinkAtPointer | null {
   if (!el) return null;
   const wiki = el.closest(".grimoire-wikilink");
   if (wiki) {
-    const target = wiki.getAttribute("data-target") ?? "";
-    if (target.trim()) return { kind: "wikilink", target: target.trim() };
+    const target = (wiki.getAttribute("data-target") ?? "").trim();
+    const raw = (wiki.getAttribute("data-raw-target") ?? target).trim();
+    if (target) return { kind: "wikilink", target, raw };
   }
   const href = el.closest("a")?.getAttribute("href") ?? "";
   if (/^https?:\/\//i.test(href)) return { kind: "url", url: href };
@@ -263,16 +267,16 @@ export function buildLinkMenu(link: LinkAtPointer | null, notes: Note[], mobile:
   if (!note) {
     return [
       { id: "link.create", label: `Create note "${link.target}"`, icon: <FilePlus size={I} />, onClick: () => { void A.createNoteForLink(link.target); } },
-      { id: "link.copy", label: "Copy link", icon: <Link2 size={I} />, onClick: () => A.copyText(`[[${link.target}]]`) },
+      { id: "link.copy", label: "Copy link", icon: <Link2 size={I} />, onClick: () => A.copyText(`[[${link.raw}]]`) },
       SEP,
     ];
   }
   return [
-    { id: "link.open", label: "Open link", icon: <FileText size={I} />, onClick: () => A.openNoteIn(note.id, "default") },
-    { id: "link.open-tab", label: "Open in new tab", icon: <FileText size={I} />, onClick: () => A.openNoteIn(note.id, "tab") },
-    { id: "link.open-right", label: "Open to the right", icon: <PanelRight size={I} />, onClick: () => A.openNoteIn(note.id, "right") },
-    { id: "link.open-window", label: "Open in new window", icon: <ExternalLink size={I} />, hidden: mobile, onClick: () => A.openNoteIn(note.id, "window") },
-    { id: "link.copy", label: "Copy link", icon: <Link2 size={I} />, onClick: () => A.copyText(`[[${link.target}]]`) },
+    { id: "link.open", label: "Open link", icon: <FileText size={I} />, onClick: () => { void A.openLinkTarget(link.raw, "default"); } },
+    { id: "link.open-tab", label: "Open in new tab", icon: <FileText size={I} />, onClick: () => { void A.openLinkTarget(link.raw, "tab"); } },
+    { id: "link.open-right", label: "Open to the right", icon: <PanelRight size={I} />, onClick: () => { void A.openLinkTarget(link.raw, "right"); } },
+    { id: "link.open-window", label: "Open in new window", icon: <ExternalLink size={I} />, hidden: mobile, onClick: () => { void A.openLinkTarget(link.raw, "window"); } },
+    { id: "link.copy", label: "Copy link", icon: <Link2 size={I} />, onClick: () => A.copyText(`[[${link.raw}]]`) },
     SEP,
   ];
 }

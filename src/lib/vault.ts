@@ -75,16 +75,24 @@ export async function renameNoteWithLinkUpdate(
   autoUpdateLinks: boolean,
   updateNoteContent: (noteId: string, content: string) => void,
   readLive?: (note: Note) => Promise<string>,
-): Promise<{ failed: string[] }> {
+  onRenamed?: () => void,
+): Promise<{ failed: string[]; linkScanError?: string }> {
   await renameNoteFile(vaultPath, oldPath, newPath);
+  // The file has moved: let the caller record that BEFORE link repair, so a
+  // failure below can't leave the app pointing at the old path.
+  onRenamed?.();
 
   if (!autoUpdateLinks) return { failed: [] };
 
   const oldPathNoExt = oldPath.replace(/\.md$/, "");
   const refs = [...new Set([oldTitle, oldPathNoExt, oldPathNoExt.split("/").pop() ?? oldTitle])];
-  const candidatePaths = new Set(
-    await invoke<string[]>("find_link_candidates", { vault: vaultPath, refs }),
-  );
+  let candidatePaths: Set<string>;
+  try {
+    candidatePaths = new Set(await invoke<string[]>("find_link_candidates", { vault: vaultPath, refs }));
+  } catch (err) {
+    console.error("renameNoteWithLinkUpdate: link scan failed", err);
+    return { failed: [], linkScanError: err instanceof Error ? err.message : String(err) };
+  }
 
   const failed: string[] = [];
   const hydrated: Note[] = [];

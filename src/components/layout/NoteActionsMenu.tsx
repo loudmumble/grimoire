@@ -33,11 +33,14 @@ const triggerBtnStyle: React.CSSProperties = {
 export default function NoteActionsMenu({ note }: NoteActionsMenuProps) {
   const btnRef = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
-  const { starredNoteIds, editorMode, showPreview } = useStore(useShallow((s) => ({
+  const { starredNoteIds, editorMode, showPreview, vimMode, readOnlyNoteIds } = useStore(useShallow((s) => ({
     starredNoteIds: s.starredNoteIds,
     editorMode: s.editorMode,
     showPreview: s.showPreview,
+    vimMode: s.vimMode,
+    readOnlyNoteIds: s.readOnlyNoteIds,
   })));
+  const locked = readOnlyNoteIds.includes(note.id);
 
   const toggle = () => {
     if (anchor) { setAnchor(null); return; }
@@ -71,6 +74,8 @@ export default function NoteActionsMenu({ note }: NoteActionsMenuProps) {
             starred: starredNoteIds.includes(note.id),
             editorMode,
             showPreview,
+            vimActive: vimMode && editorMode === "edit" && !locked,
+            locked,
           })}
         />
       )}

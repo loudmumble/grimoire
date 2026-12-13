@@ -4,7 +4,7 @@
  * items as Edit and Reading mode.
  */
 export type SourceLink =
-  | { kind: "wikilink"; target: string }
+  | { kind: "wikilink"; target: string; raw: string }
   | { kind: "url"; url: string };
 
 const WIKILINK_RE = /!?\[\[([^\]\n]+)\]\]/g;
@@ -29,7 +29,8 @@ export function linkAtOffset(line: string, offset: number): SourceLink | null {
   const w = hit(WIKILINK_RE, line, offset);
   if (w) {
     const target = wikilinkNoteTarget(w[1]);
-    return target ? { kind: "wikilink", target } : null;
+    // raw keeps #heading / #^block (alias dropped) so Open link can jump there.
+    return target ? { kind: "wikilink", target, raw: w[1].split("|")[0].trim() } : null;
   }
   const md = hit(MD_LINK_RE, line, offset);
   if (md) return { kind: "url", url: md[1] };

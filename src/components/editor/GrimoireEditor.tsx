@@ -1959,6 +1959,7 @@ export default function GrimoireEditor({
                     mobile,
                     starred: useStore.getState().starredNoteIds.includes(noteId),
                     editorMode,
+                    locked: readOnlyNoteIds.includes(noteId),
                   })
                 : [];
               if (ctxMenu.surface === "read") {

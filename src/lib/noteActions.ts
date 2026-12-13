@@ -11,21 +11,49 @@
 import { useStore, type Note } from "@/store";
 import { getBridge, invoke, WebviewWindow } from "@/lib/bridge";
 import { deleteNoteFile, writeNote } from "@/lib/vault";
-import { renameNoteAndLinks, getLiveNoteContent, applyNoteContentChange } from "@/lib/liveContent";
+import { renameNoteAndLinks, getLiveNoteContent, applyNoteContentChange, linkRepairWarning } from "@/lib/liveContent";
 import { appPrompt, appConfirm, appAlert } from "@/components/ui/AppDialog";
 import { openFolderPicker } from "@/components/ui/FolderPicker";
 import { buildRenamedPath } from "@/lib/fileTypes";
 import { openVersionHistory } from "@/components/ui/VersionHistory";
+import { parseWikilinkTarget, resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
 
 // ─── Platform ────────────────────────────────────────────────────────────────
 
 /** True on Android/iOS (Capacitor). Desktop-only items are hidden there. */
 export function isMobilePlatform(): boolean {
+  // The bridge is the source of truth on a device; data-platform="mobile" is
+  // the same signal ContextMenu uses to render the bottom sheet, so the two
+  // never disagree (and the mobile layout can be tested on desktop).
+  if (typeof document !== "undefined" && document.documentElement.getAttribute("data-platform") === "mobile") return true;
   try {
     return getBridge().isMobile;
   } catch {
     return false;
   }
+}
+
+export function isMarkdownPath(path: string): boolean {
+  return /\.(md|markdown)$/i.test(path);
+}
+
+/** Locked notes (read-only toggle) must not be rewritten by menu actions. */
+export function isNoteLocked(noteId: string): boolean {
+  return useStore.getState().readOnlyNoteIds.includes(noteId);
+}
+
+/** True when the vault backend refused a create because the file exists. */
+function isAlreadyExists(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes("EEXIST") || msg.toLowerCase().includes("already exists");
+}
+
+/**
+ * Create a file only if it doesn't exist yet. A plain write would replace a
+ * file that sync or another app created before our note list caught up.
+ */
+async function createFileExclusive(vaultPath: string, path: string, content: string): Promise<void> {
+  await invoke("create_file_exclusive", { vault: vaultPath, path, content });
 }
 
 // ─── Pure helpers (unit-tested) ─────────────────────────────────────────────
@@ -210,8 +238,8 @@ export async function renameNoteWithPrompt(note: Note): Promise<void> {
     return;
   }
   try {
-    const { failed } = await renameNoteAndLinks(st.vaultPath, note, newPath, newTitle);
-    if (failed.length > 0) await appAlert(`Renamed, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
+    const warning = linkRepairWarning("Renamed", await renameNoteAndLinks(st.vaultPath, note, newPath, newTitle));
+    if (warning) await appAlert(warning);
   } catch (err) {
     await appAlert(`Couldn't rename "${note.title}": ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -235,10 +263,8 @@ export async function moveNoteWithPicker(note: Note, knownFolders?: string[]): P
       await appAlert(`A file named "${newPath}" already exists.`);
       return;
     }
-    const { failed } = await renameNoteAndLinks(vaultPath, note, newPath, note.title);
-    if (failed.length > 0) {
-      await appAlert(`Moved, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
-    }
+    const warning = linkRepairWarning("Moved", await renameNoteAndLinks(vaultPath, note, newPath, note.title));
+    if (warning) await appAlert(warning);
   } catch (err) {
     console.error("Move file error:", err);
     await appAlert(`Couldn't move "${note.title}": ${err instanceof Error ? err.message : String(err)}`);
@@ -273,7 +299,12 @@ export async function deleteNoteWithConfirm(note: Note): Promise<boolean> {
 export async function mergeNoteWithPrompt(note: Note): Promise<void> {
   const st = useStore.getState();
   const vaultPath = st.vaultPath;
-  const others = st.notes.filter((n) => n.id !== note.id);
+  if (isNoteLocked(note.id)) {
+    await appAlert(`"${note.title}" is locked. Unlock it to merge another file into it.`);
+    return;
+  }
+  // Only Markdown sources: a PDF, image or canvas would be appended as junk text.
+  const others = st.notes.filter((n) => n.id !== note.id && isMarkdownPath(n.path));
   if (!vaultPath || others.length === 0) return;
   const list = others.map((n, i) => `${i + 1}. ${n.title}`).join("\n");
   const choice = await appPrompt(`Merge another file into "${note.title}".\n\nSelect by number:\n${list}`, "1");
@@ -295,16 +326,36 @@ export async function mergeNoteWithPrompt(note: Note): Promise<void> {
   }
 }
 
+/**
+ * A YAML scalar for a frontmatter value: plain when safe, otherwise
+ * double-quoted (JSON strings are valid YAML). "#tag" would otherwise be a
+ * comment and "a: b" would break the block.
+ */
+export function yamlScalar(v: string): string {
+  return /^$|^[\s#&*!|>'"%@`[\]{},?-]|:(\s|$)|\s#|\s$|^(true|false|null|yes|no|on|off|~)$/i.test(v)
+    ? JSON.stringify(v)
+    : v;
+}
+
 /** Insert `key: value` into a note's frontmatter (creating it if needed). Pure. */
 export function addFrontmatterProperty(content: string, key: string, value: string): string {
-  const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-  if (m) return `---\n${m[1].trimEnd()}\n${key}: ${value}\n---\n${content.slice(m[0].length)}`;
-  return `---\n${key}: ${value}\n---\n\n${content}`;
+  const line = `${key}: ${yamlScalar(value)}`;
+  // Closing "---" must be a whole line; the interior may be empty ("---\n---").
+  const m = content.match(/^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/);
+  if (m) {
+    const existing = (m[1] ?? "").trimEnd();
+    return `---\n${existing ? `${existing}\n` : ""}${line}\n---\n${content.slice(m[0].length)}`;
+  }
+  return `---\n${line}\n---\n\n${content}`;
 }
 
 export async function addNotePropertyWithPrompt(note: Note): Promise<void> {
   const vaultPath = useStore.getState().vaultPath;
   if (!vaultPath) return;
+  if (isNoteLocked(note.id)) {
+    await appAlert(`"${note.title}" is locked. Unlock it to add a property.`);
+    return;
+  }
   const key = (await appPrompt("Property name (e.g., 'author', 'status'):"))?.trim();
   if (!key) return;
   const value = await appPrompt(`Value for "${key}":`, "");
@@ -317,6 +368,8 @@ export async function addNotePropertyWithPrompt(note: Note): Promise<void> {
     return;
   }
   const next = addFrontmatterProperty(live, key, value);
+  // The note may have been locked while the prompts were open.
+  if (isNoteLocked(note.id)) return;
   try {
     await writeNote(vaultPath, note.path, next);
     applyNoteContentChange(note.id, next);
@@ -395,7 +448,7 @@ export function openSourceControl(): void {
 
 export type LinkOpenMode = "default" | "tab" | "right" | "window";
 
-/** Open a resolved wikilink target note in the chosen place. */
+/** Open a note in the chosen place. */
 export function openNoteIn(noteId: string, mode: LinkOpenMode): void {
   if (mode === "tab") openInNewTab(noteId);
   else if (mode === "right") openToTheRight(noteId);
@@ -403,7 +456,39 @@ export function openNoteIn(noteId: string, mode: LinkOpenMode): void {
   else useStore.getState().openNoteRespectingSetting(noteId);
 }
 
-/** Create a note for an unresolved wikilink, write it to disk, and open it. */
+/**
+ * Open a wikilink the way a click does, keeping its #heading or #^block:
+ * the note opens scrolled to that line. "Open to the right" and "new window"
+ * show the note from the top (those panes have no scroll target).
+ */
+export async function openLinkTarget(rawTarget: string, mode: LinkOpenMode): Promise<void> {
+  const parsed = parseWikilinkTarget(rawTarget);
+  const st = useStore.getState();
+  const note = parsed.target ? resolveLinkTarget(st.notes, parsed.target) : undefined;
+  if (!note) return;
+  if ((!parsed.heading && !parsed.blockId) || mode === "right" || mode === "window") {
+    openNoteIn(note.id, mode);
+    return;
+  }
+  let live = st.noteContent.get(note.id) ?? note.content;
+  if (!live) {
+    await st.loadNoteContent(note.id);
+    live = useStore.getState().noteContent.get(note.id) ?? "";
+  }
+  const line = (parsed.blockId ? resolveBlockById(live, parsed.blockId) : resolveHeadingSection(live, parsed.heading!))?.line;
+  if (mode === "tab") {
+    openInNewTab(note.id);
+    if (line != null) useStore.setState({ pendingScrollLine: line, pendingScrollNoteId: note.id });
+  } else {
+    useStore.getState().navigateToNote(note.id, line);
+  }
+}
+
+/**
+ * Create a note for an unresolved wikilink and open it. The file is created
+ * only if absent (never replacing one that sync just added), and the note
+ * is added and opened only after the write succeeded.
+ */
 export async function createNoteForLink(target: string): Promise<void> {
   const st = useStore.getState();
   const id = `${target.replace(/[/\\?%*:|"<>]/g, "-")}.md`;
@@ -411,10 +496,18 @@ export async function createNoteForLink(target: string): Promise<void> {
     st.openNoteRespectingSetting(id);
     return;
   }
+  if (!st.vaultPath) return;
   const content = `# ${target}\n\n`;
+  try {
+    await createFileExclusive(st.vaultPath, id, content);
+  } catch (err) {
+    await appAlert(isAlreadyExists(err)
+      ? `"${id}" already exists on disk. It will appear once the vault refreshes.`
+      : `Couldn't create "${id}": ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
   const now = Date.now();
-  st.addNote({ id, title: target, content, path: id, wordCount: 0, createdAt: now, updatedAt: now, tags: [] });
-  if (st.vaultPath) await writeNote(st.vaultPath, id, content).catch(console.error);
+  useStore.getState().addNote({ id, title: target, content, path: id, wordCount: 0, createdAt: now, updatedAt: now, tags: [] });
   useStore.getState().openNoteRespectingSetting(id);
 }
 
@@ -422,16 +515,23 @@ export async function createNoteForLink(target: string): Promise<void> {
 export async function createCanvasInFolder(folder: string): Promise<void> {
   const st = useStore.getState();
   if (!st.vaultPath) return;
-  const path = nextUntitledPath(st.notes.map((n) => n.path), folder, "canvas");
+  const taken = st.notes.map((n) => n.path);
   const content = `${JSON.stringify({ nodes: [], edges: [] }, null, 2)}\n`;
-  try {
-    await writeNote(st.vaultPath, path, content);
-  } catch (err) {
-    await appAlert(`Couldn't create canvas: ${err instanceof Error ? err.message : String(err)}`);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const path = nextUntitledPath(taken, folder, "canvas");
+    try {
+      await createFileExclusive(st.vaultPath, path, content);
+    } catch (err) {
+      // A file the note list doesn't know about yet: try the next name.
+      if (isAlreadyExists(err)) { taken.push(path); continue; }
+      await appAlert(`Couldn't create canvas: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    const now = Date.now();
+    useStore.getState().addNote({ id: path, title: path.split("/").pop()!.replace(/\.canvas$/, ""), content, path, wordCount: 0, createdAt: now, updatedAt: now, tags: [] });
+    if (folder) useStore.getState().ensureFoldersExpanded([folder]);
+    useStore.getState().openNoteRespectingSetting(path);
     return;
   }
-  const now = Date.now();
-  st.addNote({ id: path, title: "Untitled", content, path, wordCount: 0, createdAt: now, updatedAt: now, tags: [] });
-  if (folder) st.ensureFoldersExpanded([folder]);
-  useStore.getState().openNoteRespectingSetting(path);
+  await appAlert("Couldn't find a free name for the new canvas.");
 }

@@ -19,7 +19,7 @@ import { buildNoteFileMenu } from "@/components/menus/noteMenus";
 import { isMobilePlatform, createCanvasInFolder } from "@/lib/noteActions";
 import { buildRenamedPath } from "@/lib/fileTypes";
 import { sortNotes, type SortOrder } from "@/lib/sort";
-import { getLiveNoteContent, renameNoteAndLinks } from "@/lib/liveContent";
+import { getLiveNoteContent, renameNoteAndLinks, linkRepairWarning } from "@/lib/liveContent";
 import { parseFrontmatterProps, serialiseFrontmatterProps } from "@/lib/frontmatter";
 import ContextMenu, { MenuItemDef } from "@/components/ContextMenu";
 import { appPrompt, appConfirm, appAlert } from "@/components/ui/AppDialog";
@@ -1524,8 +1524,8 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
       return;
     }
     try {
-      const { failed } = await renameNoteAndLinks(vaultPath, note, newPath, newTitle);
-      if (failed.length > 0) await appAlert(`Renamed, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
+      const warning = linkRepairWarning("Renamed", await renameNoteAndLinks(vaultPath, note, newPath, newTitle));
+      if (warning) await appAlert(warning);
     } catch (err) {
       console.error("Failed to rename note:", err);
       await appAlert(`Couldn't rename "${note.title}": ${err instanceof Error ? err.message : String(err)}`);

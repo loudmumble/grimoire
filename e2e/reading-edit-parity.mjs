@@ -100,12 +100,24 @@ async function measure(rootSelector) {
   }, rootSelector);
 }
 
+// Wait until the root shows blocks and their geometry has stopped moving
+// (fonts, embeds and lazy renders can shift layout after the mode switch).
+async function measureWhenStable(rootSelector) {
+  await page.locator(`${rootSelector} p`).first().waitFor({ state: "visible", timeout: 10000 });
+  let prev = null;
+  for (let i = 0; i < 40; i++) {
+    const cur = await measure(rootSelector);
+    if (cur && prev && JSON.stringify(cur) === JSON.stringify(prev)) return cur;
+    prev = cur;
+    await page.waitForTimeout(100);
+  }
+  return prev;
+}
+
 await modeBtn("Edit").click();
-await page.waitForTimeout(1200);
-const edit = await measure(".milkdown .grimoire-prose");
+const edit = await measureWhenStable(".milkdown .grimoire-prose");
 await modeBtn("Reading").click();
-await page.waitForTimeout(1200);
-const read = await measure(".grimoire-reader-mode");
+const read = await measureWhenStable(".grimoire-reader-mode");
 
 if (process.env.PARITY_DUMP) {
   log("EDIT", JSON.stringify(edit, null, 1));
@@ -163,14 +175,16 @@ if (hasSetting) {
     s.setReadingMatchEditor(false);
     s.setReadingLineHeight(2.4);
   });
-  await page.waitForTimeout(400);
-  const readCustom = await measure(".grimoire-reader-mode");
+  await page.waitForFunction(() => {
+    const p = document.querySelector(".grimoire-reader-mode p");
+    return p && Math.abs(parseFloat(getComputedStyle(p).lineHeight) - parseFloat(getComputedStyle(p).fontSize) * 2.4) < 1;
+  }, null, { timeout: 5000 }).catch(() => {});
+  const readCustom = await measureWhenStable(".grimoire-reader-mode");
   const pr = readCustom?.blocks.find((b) => b.tag === "p");
   const fs = parseFloat(pr?.fontSize ?? "0");
   check(pr && Math.abs(parseFloat(pr.lineHeight) - fs * 2.4) < 1, "custom reading line height applies to Reading mode", pr?.lineHeight);
   await modeBtn("Edit").click();
-  await page.waitForTimeout(800);
-  const editAfter = await measure(".milkdown .grimoire-prose");
+  const editAfter = await measureWhenStable(".milkdown .grimoire-prose");
   const pe = editAfter?.blocks.find((b) => b.tag === "p");
   check(pe && edit && pe.lineHeight === edit.blocks.find((b) => b.tag === "p").lineHeight, "custom reading line height does NOT change Edit mode", pe?.lineHeight);
   await page.evaluate(() => window.__grimoireStore.getState().setReadingMatchEditor(true));
