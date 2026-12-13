@@ -4,7 +4,15 @@ All notable changes to Grimoire are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Context menus match Obsidian again.** Export to PDF is back in the file explorer, editor (Edit, Source and Vim) and Reading mode menus. Tabs gained Close others, Close tabs to the right, Close all and the full note menu. Right-clicking a wikilink or web link offers Open link, Open in new tab, Open to the right, Open in new window and Copy link (or Create note for a missing note). Folders gained New canvas.
+- **Reading mode settings** (Settings > Editor > Reading mode): match the editor, or set Reading mode's own font size, line height and paragraph spacing.
+
 ### Fixed
+- **Reading mode looked different from Edit mode.** Rendered notes inherited the editor's `pre-wrap`, so every line break became an extra blank line and notes were about twice as tall. Reading mode now uses the editor's spacing, width and blank-line handling.
+- **Readable line length** stopped limiting the editor's width. Fixed.
+- **Menus disagreed with each other.** The ⋮ menu moved files without updating links, and delete prompts called a trash move permanent. All menus now share one definition.
+- **External changes were dropped right after a save.** A file added or changed by sync, git or another editor within 3 seconds of any save never appeared. Only the echoes of our own saves are ignored now.
 - **New Vault on the welcome screen did nothing.** It now asks for a name and a location and creates the vault with a Welcome note.
 - **Data loss in features that rewrite notes.** Kanban status changes, Make a copy, export, link updates and other actions read `note.content`, which is empty for notes not opened this session, and could write an empty file. They now read the note's live text.
 - **Vault-wide panels only saw opened notes.** Tags, Tasks, Kanban, note health and queries now use metadata scanned from every note on disk.
