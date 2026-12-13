@@ -16,7 +16,7 @@ export const listBackspacePlugin = $prose(
       key: LIST_BACKSPACE_KEY,
       props: {
         handleKeyDown(view, event) {
-          if (event.key !== "Backspace" && event.key !== "Delete") return false;
+          if (event.key !== "Backspace") return false;
           if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
 
           const { state, dispatch } = view;

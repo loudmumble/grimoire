@@ -18,6 +18,7 @@ import { getKatex, getLoadedKatex, onKatexLoad, getMermaid } from "@/lib/lazyRen
 import { parseWikilinkTarget, resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
 import { isHtmlFenceLanguage, createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
 import { isHtmlFile } from "@/lib/fileTypes";
+import { toggleNoteTask } from "@/lib/taskToggle";
 
 function escapeAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -385,12 +386,14 @@ function buildHtml(
     },
   );
 
-  // Make task list checkboxes visually interactive (checked state)
+  // Make task list checkboxes interactive (both tight <li><input> and loose <li><p><input>)
+  let taskIdx = 0;
   html = html.replace(
-    /<li><input (?:checked(?:="")? )?disabled(?:="")? type="checkbox">/g,
-    (match) => {
+    /<li>(<p>)?<input (?:checked(?:="")? )?disabled(?:="")? type="checkbox">/g,
+    (match, pOpen?: string) => {
       const isChecked = match.includes("checked");
-      return `<li class="task-list-item${isChecked ? " checked" : ""}"><input type="checkbox"${isChecked ? " checked" : ""} disabled>`;
+      const idx = taskIdx++;
+      return `<li class="task-list-item${isChecked ? " checked" : ""}">${pOpen ?? ""}<input type="checkbox" data-task-index="${idx}"${isChecked ? " checked" : ""}>`;
     }
   );
 
@@ -760,6 +763,19 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
 
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      const checkbox = (e.target as HTMLElement).closest('input[type="checkbox"][data-task-index]') as HTMLInputElement | null;
+      if (checkbox) {
+        e.stopPropagation();
+        const taskIndex = Number(checkbox.getAttribute("data-task-index"));
+        const st = useStore.getState();
+        const activeId = st.activeTabId ?? st.activeNoteId;
+        if (!Number.isNaN(taskIndex) && activeId && !st.readOnlyNoteIds.includes(activeId)) {
+          void toggleNoteTask(activeId, { taskIndex });
+        } else {
+          e.preventDefault();
+        }
+        return;
+      }
       const htmlOpenBtn = (e.target as HTMLElement).closest("[data-html-open]") as HTMLElement | null;
       if (htmlOpenBtn) {
         e.preventDefault();

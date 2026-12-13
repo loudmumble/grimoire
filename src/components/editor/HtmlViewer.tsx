@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { Code2, Columns2, Eye, RefreshCw, Save } from "lucide-react";
+import { Code2, Columns2, Eye, RefreshCw, Save, Scissors, Copy, ClipboardPaste, MousePointerClick } from "lucide-react";
+import ContextMenu from "@/components/ContextMenu";
 import { useStore } from "@/store";
 import { invoke, getBridge } from "@/lib/bridge";
 import { createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
@@ -37,6 +38,8 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [hasUnsaved, setHasUnsaved] = useState(false);
 
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previewHostRef = useRef<HTMLDivElement>(null);
   const iframeHandleRef = useRef<SandboxedIframeHandle | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -404,10 +407,17 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
       <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
         {(mode === "source" || mode === "split") && (
           <textarea
+            ref={textareaRef}
+            data-html-source-editor="true"
             value={source}
             readOnly={isReadOnly}
             onChange={(e) => handleChange(e.target.value)}
             onKeyDown={handleKeyDown}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setCtxMenu({ x: e.clientX, y: e.clientY });
+            }}
             spellCheck={false}
             aria-label="HTML source editor"
             style={{
@@ -441,6 +451,81 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
           />
         )}
       </div>
+
+      {ctxMenu && (() => {
+        const ta = textareaRef.current;
+        const start = ta?.selectionStart ?? 0;
+        const end = ta?.selectionEnd ?? 0;
+        const hasSel = end > start;
+        return (
+          <ContextMenu
+            x={ctxMenu.x}
+            y={ctxMenu.y}
+            onClose={() => setCtxMenu(null)}
+            items={[
+              {
+                label: "Cut",
+                icon: <Scissors size={14} />,
+                shortcut: "Ctrl+X",
+                disabled: isReadOnly || !hasSel,
+                onClick: () => {
+                  if (!ta || isReadOnly || !hasSel) return;
+                  const selText = source.slice(start, end);
+                  navigator.clipboard.writeText(selText).catch(() => { /* ignore */ });
+                  const next = source.slice(0, start) + source.slice(end);
+                  handleChange(next);
+                  requestAnimationFrame(() => {
+                    ta.focus();
+                    ta.selectionStart = ta.selectionEnd = start;
+                  });
+                },
+              },
+              {
+                label: "Copy",
+                icon: <Copy size={14} />,
+                shortcut: "Ctrl+C",
+                disabled: !hasSel,
+                onClick: () => {
+                  if (!hasSel) return;
+                  navigator.clipboard.writeText(source.slice(start, end)).catch(() => { /* ignore */ });
+                },
+              },
+              {
+                label: "Paste",
+                icon: <ClipboardPaste size={14} />,
+                shortcut: "Ctrl+V",
+                disabled: isReadOnly,
+                onClick: () => {
+                  if (!ta || isReadOnly) return;
+                  navigator.clipboard.readText().then((clip) => {
+                    if (!clip) return;
+                    const s = ta.selectionStart;
+                    const en = ta.selectionEnd;
+                    const cur = latestSourceRef.current;
+                    const next = cur.slice(0, s) + clip + cur.slice(en);
+                    handleChange(next);
+                    requestAnimationFrame(() => {
+                      ta.focus();
+                      ta.selectionStart = ta.selectionEnd = s + clip.length;
+                    });
+                  }).catch(() => { /* ignore */ });
+                },
+              },
+              { separator: true, label: "" },
+              {
+                label: "Select all",
+                icon: <MousePointerClick size={14} />,
+                shortcut: "Ctrl+A",
+                onClick: () => {
+                  if (!ta) return;
+                  ta.focus();
+                  ta.select();
+                },
+              },
+            ]}
+          />
+        );
+      })()}
     </div>
   );
 }

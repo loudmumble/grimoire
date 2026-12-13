@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 
 export interface MenuItemDef {
   label: string;
@@ -21,36 +21,52 @@ export interface ContextMenuProps {
 
 /* ── Submenu (recursive) ─────────────────────────────────────────────── */
 
-function SubMenu({ items, parentRect }: { items: MenuItemDef[]; parentRect: DOMRect }) {
+function SubMenu({
+  items,
+  parentRect,
+  onMouseEnterMenu,
+  onMouseLeaveMenu,
+}: {
+  items: MenuItemDef[];
+  parentRect: DOMRect;
+  onMouseEnterMenu?: () => void;
+  onMouseLeaveMenu?: () => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const [pos, setPos] = useState<{ left: number; top: number }>(() => ({
+    left: parentRect.right - 2,
+    top: parentRect.top,
+  }));
+  const [focusedIndex, setFocusedIndex] = useState(-1);
+  const [openSubmenuIndex, setOpenSubmenuIndex] = useState<number | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!ref.current) return;
-    const el = ref.current;
-    const rect = el.getBoundingClientRect();
-    let left = parentRect.right + 2;
+    const rect = ref.current.getBoundingClientRect();
+    let left = parentRect.right - 2;
     let top = parentRect.top;
 
     // Flip left if it would overflow right edge
-    if (left + rect.width > window.innerWidth) {
-      left = parentRect.left - rect.width - 2;
+    if (left + rect.width > window.innerWidth - 4) {
+      left = parentRect.left - rect.width + 2;
     }
     if (left < 4) left = 4;
     // Clamp vertical
-    if (top + rect.height > window.innerHeight) {
+    if (top + rect.height > window.innerHeight - 4) {
       top = window.innerHeight - rect.height - 4;
     }
     if (top < 4) top = 4;
 
     setPos({ left, top });
-  }, [parentRect]);
+  }, [parentRect.left, parentRect.right, parentRect.top, parentRect.bottom]);
 
   return (
     <div
       ref={ref}
       className="ctx-menu"
       role="menu"
+      onMouseEnter={onMouseEnterMenu}
+      onMouseLeave={onMouseLeaveMenu}
       style={{
         position: "fixed",
         left: pos.left,
@@ -59,7 +75,15 @@ function SubMenu({ items, parentRect }: { items: MenuItemDef[]; parentRect: DOMR
       }}
     >
       {items.map((item, i) => (
-        <MenuItem key={i} item={item} />
+        <MenuItem
+          key={i}
+          item={item}
+          focused={focusedIndex === i}
+          submenuOpen={openSubmenuIndex === i}
+          onRequestFocus={() => setFocusedIndex(i)}
+          onOpenSubmenu={() => setOpenSubmenuIndex(i)}
+          onCloseSubmenu={() => setOpenSubmenuIndex((cur) => (cur === i ? null : cur))}
+        />
       ))}
     </div>
   );
@@ -67,21 +91,28 @@ function SubMenu({ items, parentRect }: { items: MenuItemDef[]; parentRect: DOMR
 
 /* ── Single menu item ────────────────────────────────────────────────── */
 
-function MenuItem({ item, focused, onRequestFocus }: { item: MenuItemDef; focused?: boolean; onRequestFocus?: () => void }) {
+function MenuItem({
+  item,
+  focused,
+  submenuOpen,
+  onRequestFocus,
+  onOpenSubmenu,
+  onCloseSubmenu,
+}: {
+  item: MenuItemDef;
+  focused?: boolean;
+  submenuOpen?: boolean;
+  onRequestFocus?: () => void;
+  onOpenSubmenu?: () => void;
+  onCloseSubmenu?: () => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
-  const [submenuOpen, setSubmenuOpen] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout>>();
 
-  // Auto-focus this element when it becomes the focused item
   useEffect(() => {
-    if (focused && ref.current) {
-      ref.current.focus();
-    }
-  }, [focused]);
-
-  // Clear pending submenu-close timeout on unmount
-  useEffect(() => {
-    return () => { clearTimeout(timeoutRef.current); };
+    return () => {
+      clearTimeout(timeoutRef.current);
+    };
   }, []);
 
   if (item.separator) {
@@ -89,16 +120,21 @@ function MenuItem({ item, focused, onRequestFocus }: { item: MenuItemDef; focuse
   }
 
   const handleMouseEnter = () => {
+    clearTimeout(timeoutRef.current);
     onRequestFocus?.();
-    if (item.submenu) {
-      clearTimeout(timeoutRef.current);
-      setSubmenuOpen(true);
+    if (item.submenu && !item.disabled) {
+      onOpenSubmenu?.();
+    } else {
+      // Hovering a sibling without a submenu immediately closes any open sibling submenu
+      onCloseSubmenu?.();
     }
   };
 
   const handleMouseLeave = () => {
     if (item.submenu) {
-      timeoutRef.current = setTimeout(() => setSubmenuOpen(false), 150);
+      timeoutRef.current = setTimeout(() => {
+        onCloseSubmenu?.();
+      }, 120);
     }
   };
 
@@ -108,7 +144,7 @@ function MenuItem({ item, focused, onRequestFocus }: { item: MenuItemDef; focuse
       className="ctx-menu-item"
       role="menuitem"
       aria-disabled={item.disabled || undefined}
-      tabIndex={item.disabled ? -1 : 0}
+      data-focused={focused ? "true" : undefined}
       data-destructive={item.destructive ? "true" : undefined}
       data-disabled={item.disabled ? "true" : undefined}
       title={item.tooltip}
@@ -124,17 +160,15 @@ function MenuItem({ item, focused, onRequestFocus }: { item: MenuItemDef; focuse
         gap: 8,
         userSelect: "none",
       }}
-      onClick={() => {
+      onMouseDown={(e) => {
+        // Never steal DOM focus from ProseMirror / CodeMirror / textarea so
+        // selections and Chromium's webContents.replaceMisspelling() keep working.
+        e.preventDefault();
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
         if (item.disabled || item.submenu) return;
         item.onClick?.();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          if (!item.disabled && !item.submenu) {
-            item.onClick?.();
-          }
-        }
       }}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
@@ -156,7 +190,12 @@ function MenuItem({ item, focused, onRequestFocus }: { item: MenuItemDef; focuse
         </span>
       )}
       {item.submenu && submenuOpen && ref.current && (
-        <SubMenu items={item.submenu} parentRect={ref.current.getBoundingClientRect()} />
+        <SubMenu
+          items={item.submenu}
+          parentRect={ref.current.getBoundingClientRect()}
+          onMouseEnterMenu={() => clearTimeout(timeoutRef.current)}
+          onMouseLeaveMenu={handleMouseLeave}
+        />
       )}
     </div>
   );
@@ -216,7 +255,7 @@ function MobileMenuItem({ item }: { item: MenuItemDef }) {
 }
 
 function MobileContextSheet({ items, onClose }: { items: MenuItemDef[]; onClose: () => void }) {
-  const wrappedItems = items.map((item) => wrapClose(item, onClose));
+  const wrappedItems = useMemo(() => items.map((item) => wrapClose(item, onClose)), [items, onClose]);
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 9999 }}>
       <div
@@ -260,47 +299,53 @@ function DesktopContextMenu({ x, y, items, onClose }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
   const [focusedIndex, setFocusedIndex] = useState(-1);
+  const [openSubmenuIndex, setOpenSubmenuIndex] = useState<number | null>(null);
 
-  // Compute actionable (non-separator) item indices for keyboard navigation
-  const wrappedItems: MenuItemDef[] = items.map((item) => wrapClose(item, onClose));
-  const actionableIndices = wrappedItems
-    .map((item, i) => (item.separator || item.disabled ? -1 : i))
-    .filter((i) => i !== -1);
+  const wrappedItems = useMemo(() => items.map((item) => wrapClose(item, onClose)), [items, onClose]);
+  const actionableIndices = useMemo(
+    () =>
+      wrappedItems
+        .map((item, i) => (item.separator || item.disabled ? -1 : i))
+        .filter((i) => i !== -1),
+    [wrappedItems],
+  );
 
-  // Reposition if overflowing viewport
-  useEffect(() => {
+  // Clamp position before paint so the menu never flickers off-screen
+  useLayoutEffect(() => {
     if (!menuRef.current) return;
     const rect = menuRef.current.getBoundingClientRect();
     let left = x;
     let top = y;
 
-    if (left + rect.width > window.innerWidth) {
+    if (left + rect.width > window.innerWidth - 4) {
       left = window.innerWidth - rect.width - 4;
     }
-    if (top + rect.height > window.innerHeight) {
+    if (top + rect.height > window.innerHeight - 4) {
       top = window.innerHeight - rect.height - 4;
     }
     if (left < 4) left = 4;
     if (top < 4) top = 4;
 
     setPos({ left, top });
+  }, [x, y, items.length]);
+
+  // Reset submenu when items/coordinates change
+  useEffect(() => {
+    setOpenSubmenuIndex(null);
+    setFocusedIndex(-1);
   }, [x, y]);
 
-  // Auto-focus first actionable item on open
-  const firstActionable = actionableIndices[0] ?? 0;
-  useEffect(() => {
-    setFocusedIndex(firstActionable);
-  }, [firstActionable]);
-
-  // Close on Escape + Arrow Up/Down keyboard navigation
+  // Close on Escape + Arrow Up/Down/Right/Left + Enter keyboard navigation
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         onClose();
         return;
       }
       if (e.key === "ArrowDown") {
         e.preventDefault();
+        if (actionableIndices.length === 0) return;
         setFocusedIndex((prev) => {
           const curPos = actionableIndices.indexOf(prev);
           const next = curPos < actionableIndices.length - 1 ? curPos + 1 : 0;
@@ -308,23 +353,73 @@ function DesktopContextMenu({ x, y, items, onClose }: ContextMenuProps) {
         });
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
+        if (actionableIndices.length === 0) return;
         setFocusedIndex((prev) => {
           const curPos = actionableIndices.indexOf(prev);
           const next = curPos > 0 ? curPos - 1 : actionableIndices.length - 1;
           return actionableIndices[next];
         });
+      } else if (e.key === "ArrowRight") {
+        const cur = wrappedItems[focusedIndex];
+        if (cur?.submenu && !cur.disabled) {
+          e.preventDefault();
+          setOpenSubmenuIndex(focusedIndex);
+        }
+      } else if (e.key === "ArrowLeft") {
+        if (openSubmenuIndex !== null) {
+          e.preventDefault();
+          setOpenSubmenuIndex(null);
+        }
+      } else if (e.key === "Enter") {
+        const cur = wrappedItems[focusedIndex];
+        if (cur && !cur.disabled) {
+          e.preventDefault();
+          if (cur.submenu) {
+            setOpenSubmenuIndex(focusedIndex);
+          } else {
+            cur.onClick?.();
+          }
+        }
       }
     };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [onClose, actionableIndices]);
+    window.addEventListener("keydown", handleKey, true);
+    return () => window.removeEventListener("keydown", handleKey, true);
+  }, [onClose, actionableIndices, wrappedItems, focusedIndex, openSubmenuIndex]);
 
   // Close on click outside
-  const handleBackdropClick = useCallback(
+  const handleBackdropMouseDown = useCallback(
     (e: React.MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onClose();
       }
+    },
+    [onClose],
+  );
+
+  // Right-clicking outside an open menu immediately closes it and opens the
+  // menu for whatever element is underneath the pointer (no double right-click).
+  const handleBackdropContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      const cx = e.clientX;
+      const cy = e.clientY;
+      onClose();
+      requestAnimationFrame(() => {
+        const target = document.elementFromPoint(cx, cy);
+        target?.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            clientX: cx,
+            clientY: cy,
+            button: 2,
+          }),
+        );
+      });
     },
     [onClose],
   );
@@ -337,7 +432,8 @@ function DesktopContextMenu({ x, y, items, onClose }: ContextMenuProps) {
         zIndex: 9999,
         cursor: "default",
       }}
-      onMouseDown={handleBackdropClick}
+      onMouseDown={handleBackdropMouseDown}
+      onContextMenu={handleBackdropContextMenu}
     >
       <div
         ref={menuRef}
@@ -355,7 +451,10 @@ function DesktopContextMenu({ x, y, items, onClose }: ContextMenuProps) {
             key={i}
             item={item}
             focused={focusedIndex === i}
+            submenuOpen={openSubmenuIndex === i}
             onRequestFocus={() => setFocusedIndex(i)}
+            onOpenSubmenu={() => setOpenSubmenuIndex(i)}
+            onCloseSubmenu={() => setOpenSubmenuIndex((cur) => (cur === i ? null : cur))}
           />
         ))}
       </div>

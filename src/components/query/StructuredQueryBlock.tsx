@@ -14,6 +14,7 @@ import {
   parseStructuredQuery,
   executeStructuredQuery,
 } from "@/lib/structuredQuery";
+import { toggleNoteTask } from "@/lib/taskToggle";
 
 const READONLY_COLS = new Set(["title", "note", "file", "path", "folder", "modified", "updated", "created", "words", "wordcount"]);
 
@@ -357,13 +358,46 @@ export default function StructuredQueryBlock({
             </li>
           ) : (
             result.tasks.map((task, idx) => (
-              <li key={`${task.noteId}:${task.line}:${idx}`}>
+              <li
+                key={`${task.noteId}:${task.line}:${idx}`}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  padding: "6px 14px",
+                }}
+              >
                 <button
+                  type="button"
+                  title={task.done ? "Mark incomplete" : "Mark complete"}
+                  aria-label={task.done ? `Mark "${task.text}" incomplete` : `Mark "${task.text}" complete`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void toggleNoteTask(task.noteId, { line: task.line });
+                  }}
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    padding: 2,
+                    flexShrink: 0,
+                  }}
+                >
+                  {task.done ? (
+                    <CheckSquare size={14} color="var(--green)" />
+                  ) : (
+                    <Square size={14} color="var(--muted)" />
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleOpen(task.noteId, task.line)}
                   style={{
-                    width: "100%",
+                    flex: 1,
                     textAlign: "left",
-                    padding: "6px 14px",
+                    padding: 0,
                     background: "transparent",
                     border: "none",
                     cursor: "pointer",
@@ -373,15 +407,11 @@ export default function StructuredQueryBlock({
                     display: "flex",
                     alignItems: "center",
                     gap: 8,
+                    minWidth: 0,
                   }}
                 >
-                  {task.done ? (
-                    <CheckSquare size={13} color="var(--green)" />
-                  ) : (
-                    <Square size={13} color="var(--muted)" />
-                  )}
-                  <span style={{ flex: 1 }}>{task.text}</span>
-                  <span style={{ fontSize: 11, color: "var(--muted)" }}>
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{task.text}</span>
+                  <span style={{ fontSize: 11, color: "var(--muted)", flexShrink: 0 }}>
                     {task.noteTitle}
                   </span>
                 </button>

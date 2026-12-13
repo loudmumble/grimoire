@@ -15,6 +15,7 @@ import { useShallow } from "zustand/react/shallow";
 import { advancedTablesExtension } from "./advancedTablesExtension";
 import { setActiveCmEditorView, getActiveCmEditorView, saveSourceCursor, restoreSourceCursor } from "./cmEditorViewRef";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
+import { useCodeMirrorContextMenu } from "./CodeMirrorContextMenu";
 
 interface SourceEditorProps {
   noteId: string;
@@ -229,10 +230,16 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
     });
   }, [noteId, pendingScrollNoteId, pendingScrollLine]);
 
+  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef);
+
   return (
-    <div
-      ref={containerRef}
-      style={{ flex: 1, height: "100%", overflowY: "auto", overflowX: "clip" }}
-    />
+    <>
+      <div
+        ref={containerRef}
+        onContextMenu={onContextMenu}
+        style={{ flex: 1, height: "100%", overflowY: "auto", overflowX: "clip" }}
+      />
+      {menuElement}
+    </>
   );
 }

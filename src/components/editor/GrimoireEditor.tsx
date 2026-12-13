@@ -15,7 +15,7 @@ import { trailing } from "@milkdown/plugin-trailing";
 import type { EditorView } from "@milkdown/prose/view";
 import { AllSelection, EditorState, Plugin, PluginKey, TextSelection } from "@milkdown/prose/state";
 import { liftListItem, wrapInList } from "prosemirror-schema-list";
-import { wrapIn, lift } from "prosemirror-commands";
+import { wrapIn, lift, toggleMark } from "prosemirror-commands";
 import React from "react";
 import { useStore, type Note, type AIRoleConfig } from "@/store";
 import { useShallow } from "zustand/react/shallow";
@@ -121,15 +121,33 @@ function wrapSelection(prefix: string, suffix?: string): void {
   if (!view) return;
   const { state } = view;
 
+  // Inline math → real math_inline atom node when supported by schema
+  if (prefix === "$" && !suffix && state.schema.nodes.math_inline) {
+    const { from, to } = state.selection;
+    const selected = state.doc.textBetween(from, to, " ").trim() || "x";
+    const mathNode = state.schema.nodes.math_inline.create({ value: selected });
+    view.dispatch(state.tr.replaceRangeWith(from, to, mathNode));
+    view.focus();
+    return;
+  }
+
   const markMap: Record<string, string> = {
-    "**": "strong", "*": "emphasis", "~~": "strike_through",
+    "**": "strong",
+    "*": "emphasis",
+    "~~": "strike_through",
+    "`": "inlineCode",
     "==": "highlight",
   };
   const markName = markMap[prefix];
   if (markName && state.schema.marks[markName] && !suffix) {
     const markType = state.schema.marks[markName];
     const { from, to } = state.selection;
-    if (from === to) return;
+    if (from === to) {
+      // Collapsed cursor: toggle stored mark so subsequent typing uses the format
+      toggleMark(markType)(state, view.dispatch);
+      view.focus();
+      return;
+    }
     const hasMarkInRange = state.doc.rangeHasMark(from, to, markType);
     const tr = hasMarkInRange
       ? state.tr.removeMark(from, to, markType)
@@ -187,17 +205,15 @@ function findAncestorDepth($pos: import("prosemirror-model").ResolvedPos, nodeTy
 
 /** Lift the selection out of any list (bullet, ordered, or task). Returns true if a lift occurred. */
 function liftOutOfLists(view: import("@milkdown/prose/view").EditorView): boolean {
-  const { state } = view;
-  const { schema } = state;
-  const listItemType = schema.nodes.list_item;
+  const listItemType = view.state.schema.nodes.list_item;
   if (!listItemType) return false;
 
   let lifted = false;
-  let currentState = state;
 
-  // Repeatedly lift until no longer inside a list
+  // Repeatedly lift until no longer inside a list — always dispatch through
+  // view.dispatch so Milkdown's listener fires markdownUpdated and marks dirty.
   for (let i = 0; i < 10; i++) {
-    const { $from } = currentState.selection;
+    const { $from } = view.state.selection;
     let inList = false;
     for (let d = $from.depth; d > 0; d--) {
       const parent = $from.node(d);
@@ -209,9 +225,8 @@ function liftOutOfLists(view: import("@milkdown/prose/view").EditorView): boolea
     if (!inList) break;
 
     const cmd = liftListItem(listItemType);
-    if (cmd(currentState, (tr) => {
-      currentState = currentState.apply(tr);
-      view.updateState(currentState);
+    if (cmd(view.state, (tr) => {
+      view.dispatch(tr);
       lifted = true;
     })) {
       continue;
@@ -224,18 +239,18 @@ function liftOutOfLists(view: import("@milkdown/prose/view").EditorView): boolea
 
 /** Lift the selection out of a blockquote. */
 function liftOutOfBlockquote(view: import("@milkdown/prose/view").EditorView): boolean {
-  const { state } = view;
-  if (!isInsideNodeType(state, "blockquote")) return false;
+  if (!isInsideNodeType(view.state, "blockquote")) return false;
 
   let lifted = false;
-  let currentState = state;
   for (let i = 0; i < 5; i++) {
-    if (!isInsideNodeType(currentState, "blockquote")) break;
-    lift(currentState, (tr) => {
-      currentState = currentState.apply(tr);
-      view.updateState(currentState);
+    if (!isInsideNodeType(view.state, "blockquote")) break;
+    let didLift = false;
+    lift(view.state, (tr) => {
+      view.dispatch(tr);
       lifted = true;
+      didLift = true;
     });
+    if (!didLift) break;
   }
   return lifted;
 }
@@ -334,26 +349,43 @@ function applyParagraphFormat(format: string): void {
       const listItemDepth = findAncestorDepth($from, "list_item");
       if (listItemDepth > 0) {
         const listItemNode = $from.node(listItemDepth);
-        if (listItemNode.attrs.checked !== undefined) {
+        // Milkdown GFM uses checked: null for ordinary bullet items and
+        // checked: true|false for task items.
+        if (listItemNode.attrs.checked != null) {
           liftOutOfLists(view);
           view.focus();
           return;
         }
+        // Already an ordinary bullet item → convert in-place to a task item
+        const { from, to } = view.state.selection;
+        let tr = view.state.tr;
+        view.state.doc.nodesBetween(from, to, (node, pos) => {
+          if (node.type.name === "list_item") {
+            tr = tr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: false });
+            return false;
+          }
+          return true;
+        });
+        if (tr.docChanged) view.dispatch(tr);
+        view.focus();
+        return;
       }
     }
 
     liftOutOfLists(view);
     liftOutOfBlockquote(view);
 
-    // Milkdown GFM uses bullet_list with checked attribute on list_item for task lists
+    // Milkdown GFM uses bullet_list with checked: false on list_item for task lists
     wrapInList(bulletListType)(view.state, (tr) => {
       let modifiedTr = tr;
       const { from, to } = tr.selection;
       tr.doc.nodesBetween(from, to, (node, pos) => {
-        if (node.type.name === "list_item" && node.attrs.checked !== undefined) {
+        if (node.type.name === "list_item") {
           modifiedTr = modifiedTr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: false });
+          return false;
         }
-        return false;
+        // Descend into bullet_list / container nodes to reach list_item
+        return true;
       });
       view.dispatch(modifiedTr);
     });
@@ -378,9 +410,85 @@ function applyParagraphFormat(format: string): void {
   view.focus();
 }
 
-/** Insert text at cursor position. */
-function insertAtCursor(text: string): void {
-  pmReplaceSelection(text);
+/** Insert a block node after the current block (or replacing selection) and focus. */
+function insertBlockNode(
+  buildNode: (schema: import("@milkdown/prose/model").Schema) => import("@milkdown/prose/model").Node | null,
+  focusInside = false,
+): void {
+  const view = getActiveEditorView();
+  if (!view) return;
+  const { state } = view;
+  const node = buildNode(state.schema);
+  if (!node) return;
+  const { $to } = state.selection;
+  // Insert after the current top-level block so ProseMirror schema constraints are always satisfied
+  const insertPos = $to.depth >= 1 ? $to.after(1) : state.doc.content.size;
+  let tr = state.tr.insert(insertPos, node);
+  if (focusInside) {
+    const innerPos = Math.min(insertPos + 1, tr.doc.content.size);
+    try {
+      tr = tr.setSelection(TextSelection.near(tr.doc.resolve(innerPos)));
+    } catch { /* fallback to default selection */ }
+  } else if (state.schema.nodes.paragraph) {
+    const afterPos = insertPos + node.nodeSize;
+    if (afterPos >= tr.doc.content.size) {
+      tr = tr.insert(afterPos, state.schema.nodes.paragraph.create());
+    }
+    try {
+      tr = tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(afterPos + 1, tr.doc.content.size))));
+    } catch { /* fallback */ }
+  }
+  view.dispatch(tr.scrollIntoView());
+  view.focus();
+}
+
+function insertHorizontalRule(): void {
+  insertBlockNode((schema) => schema.nodes.hr?.create() ?? null);
+}
+
+function insertCodeBlock(): void {
+  insertBlockNode((schema) => schema.nodes.code_block?.create({ language: "" }) ?? null, true);
+}
+
+function insertTable(): void {
+  insertBlockNode((schema) => {
+    const { table, table_header_row, table_header, table_row, table_cell, paragraph } = schema.nodes;
+    if (!table || !table_header_row || !table_header || !table_row || !table_cell || !paragraph) return null;
+    const h1 = table_header.create(null, paragraph.create(null, schema.text("Column 1")));
+    const h2 = table_header.create(null, paragraph.create(null, schema.text("Column 2")));
+    const c1 = table_cell.create(null, paragraph.create());
+    const c2 = table_cell.create(null, paragraph.create());
+    return table.create(null, [
+      table_header_row.create(null, [h1, h2]),
+      table_row.create(null, [c1, c2]),
+    ]);
+  }, true);
+}
+
+function insertImage(): void {
+  const view = getActiveEditorView();
+  if (!view) return;
+  const { state } = view;
+  const imageType = state.schema.nodes.image;
+  if (!imageType) {
+    pmReplaceSelection("![alt](url)");
+    return;
+  }
+  const { from, to } = state.selection;
+  const alt = state.doc.textBetween(from, to, " ").trim() || "image";
+  view.dispatch(state.tr.replaceRangeWith(from, to, imageType.create({ src: "", alt })));
+  view.focus();
+}
+
+function insertCallout(): void {
+  insertBlockNode((schema) => {
+    const { blockquote, paragraph } = schema.nodes;
+    if (!blockquote || !paragraph) return null;
+    return blockquote.create(null, [
+      paragraph.create(null, schema.text("[!info] Note")),
+      paragraph.create(null, schema.text("Details...")),
+    ]);
+  }, true);
 }
 
 /* ── Menu item builders ──────────────────────────────────────────────── */
@@ -437,12 +545,12 @@ function buildParagraphSubmenu(): MenuItemDef[] {
 
 function buildInsertSubmenu(): MenuItemDef[] {
   return [
-    { label: "Horizontal rule", icon: <Minus size={ICON_SIZE} />, onClick: () => insertAtCursor("\n---\n") },
-    { label: "Code block", icon: <Code2 size={ICON_SIZE} />, onClick: () => insertAtCursor("\n```\n\n```\n") },
-    { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: () => insertAtCursor("\n| Column 1 | Column 2 |\n| --- | --- |\n| | |\n") },
-    { label: "Image", icon: <ImageIcon size={ICON_SIZE} />, onClick: () => insertAtCursor("![alt](url)") },
+    { label: "Horizontal rule", icon: <Minus size={ICON_SIZE} />, onClick: insertHorizontalRule },
+    { label: "Code block", icon: <Code2 size={ICON_SIZE} />, onClick: insertCodeBlock },
+    { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: insertTable },
+    { label: "Image", icon: <ImageIcon size={ICON_SIZE} />, onClick: insertImage },
     { separator: true, label: "" },
-    { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: () => insertAtCursor("\n> [!info]\n> \n") },
+    { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: insertCallout },
   ];
 }
 
@@ -555,17 +663,70 @@ function buildAISubmenu(presets: { id: string; name: string; prompt: string }[],
   return items;
 }
 
+function buildReadContextMenuItems(
+  linkUrl: string | null,
+  selectedText: string,
+  containerEl: HTMLElement | null,
+  canSwitchToEdit: boolean,
+  onSwitchToEdit?: () => void,
+): MenuItemDef[] {
+  const items: MenuItemDef[] = [];
+  if (linkUrl?.startsWith("http")) {
+    items.push(
+      { label: "Open in browser", icon: <ExternalLink size={ICON_SIZE} />, onClick: () => window.open(linkUrl, "_blank") },
+      { label: "Copy link URL", icon: <Link size={ICON_SIZE} />, onClick: () => { navigator.clipboard.writeText(linkUrl).catch(() => { /* ignore */ }); } },
+      { separator: true, label: "" },
+    );
+  }
+  items.push(
+    {
+      label: "Copy",
+      icon: <Copy size={ICON_SIZE} />,
+      shortcut: "Ctrl+C",
+      disabled: !selectedText,
+      onClick: () => {
+        if (!selectedText) return;
+        navigator.clipboard.writeText(selectedText).catch((err) => console.warn("Clipboard write failed:", err));
+      },
+    },
+    {
+      label: "Select all",
+      icon: <MousePointerClick size={ICON_SIZE} />,
+      shortcut: "Ctrl+A",
+      onClick: () => {
+        if (!containerEl) return;
+        const sel = window.getSelection();
+        if (!sel) return;
+        const range = document.createRange();
+        range.selectNodeContents(containerEl);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      },
+    },
+  );
+  if (canSwitchToEdit && onSwitchToEdit) {
+    items.push(
+      { separator: true, label: "" },
+      { label: "Switch to Edit mode", icon: <PenLine size={ICON_SIZE} />, onClick: onSwitchToEdit },
+    );
+  }
+  return items;
+}
+
 function buildEditorContextMenuItems(
   linkUrl: string | null,
   aiSubmenu: MenuItemDef[] | undefined,
   vaultPathRef: React.MutableRefObject<string | null>,
   attachmentFolderRef: React.MutableRefObject<string>
 ): MenuItemDef[] {
+  const activeView = getActiveEditorView();
+  const hasSelection = Boolean(activeView && activeView.state.selection.from !== activeView.state.selection.to);
+
   const linkItems: MenuItemDef[] = linkUrl?.startsWith("http")
     ? [{ label: "Open in browser", icon: <ExternalLink size={ICON_SIZE} />, onClick: () => window.open(linkUrl, "_blank") }, { separator: true, label: "" }]
     : [];
   const aiItems: MenuItemDef[] = aiSubmenu && aiSubmenu.length > 0
-    ? [{ label: "AI Agent", icon: <Wand2 size={ICON_SIZE} />, submenu: aiSubmenu }, { separator: true, label: "" }]
+    ? [{ label: "AI Agent", icon: <Wand2 size={ICON_SIZE} />, submenu: aiSubmenu, disabled: !hasSelection }, { separator: true, label: "" }]
     : [];
   return [
     ...linkItems,
@@ -581,9 +742,22 @@ function buildEditorContextMenuItems(
       onClick: () => {
         const view = getActiveEditorView();
         if (!view) return;
-        const { from, to } = view.state.selection;
-        const text = view.state.doc.textBetween(from, to, "\n") || "text";
-        pmReplaceSelection(`[${text}](url)`);
+        const { state } = view;
+        const { from, to } = state.selection;
+        const linkMark = state.schema.marks.link;
+        if (linkMark) {
+          const mark = linkMark.create({ href: "https://" });
+          if (from === to) {
+            const textNode = state.schema.text("link", [mark]);
+            view.dispatch(state.tr.replaceRangeWith(from, to, textNode));
+          } else {
+            view.dispatch(state.tr.addMark(from, to, mark));
+          }
+          view.focus();
+          return;
+        }
+        const text = state.doc.textBetween(from, to, "\n") || "text";
+        pmReplaceSelection(`[${text}](https://)`);
       },
     },
     { separator: true, label: "" },
@@ -594,11 +768,12 @@ function buildEditorContextMenuItems(
     { label: "Insert", submenu: buildInsertSubmenu() },
     { separator: true, label: "" },
     {
-      label: "Cut", icon: <Scissors size={ICON_SIZE} />, shortcut: "Ctrl+X",
+      label: "Cut", icon: <Scissors size={ICON_SIZE} />, shortcut: "Ctrl+X", disabled: !hasSelection,
       onClick: () => {
         const view = getActiveEditorView();
         if (!view) return;
         const { from, to } = view.state.selection;
+        if (from === to) return;
         const text = view.state.doc.textBetween(from, to, "\n");
         navigator.clipboard.writeText(text).catch((err) => console.warn("Clipboard write failed:", err));
         view.dispatch(view.state.tr.deleteSelection());
@@ -606,11 +781,12 @@ function buildEditorContextMenuItems(
       },
     },
     {
-      label: "Copy", icon: <Copy size={ICON_SIZE} />, shortcut: "Ctrl+C",
+      label: "Copy", icon: <Copy size={ICON_SIZE} />, shortcut: "Ctrl+C", disabled: !hasSelection,
       onClick: () => {
         const view = getActiveEditorView();
         if (!view) return;
         const { from, to } = view.state.selection;
+        if (from === to) return;
         const text = view.state.doc.textBetween(from, to, "\n");
         navigator.clipboard.writeText(text).catch((err) => console.warn("Clipboard write failed:", err));
       },
@@ -1022,7 +1198,15 @@ export default function GrimoireEditor({
   onChangeRef.current = onChange;
   noteFolderRef.current = noteFolder;
 
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; linkUrl: string | null; spell: SpellContext | null } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    linkUrl: string | null;
+    spell: SpellContext | null;
+    surface: "edit" | "read";
+    selectedText: string;
+    containerEl: HTMLElement | null;
+  } | null>(null);
   const [showFindBar, setShowFindBar] = useState(false);
   const [findBarReplace, setFindBarReplace] = useState(false);
   const editorContainerRef = useRef<HTMLDivElement>(null);
@@ -1374,7 +1558,35 @@ export default function GrimoireEditor({
       e.stopPropagation();
       const el = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
       const linkUrl = el?.getAttribute("href") || null;
-      setCtxMenu({ x: e.clientX, y: e.clientY, linkUrl, spell: null });
+      setCtxMenu({
+        x: e.clientX,
+        y: e.clientY,
+        linkUrl,
+        spell: null,
+        surface: "edit",
+        selectedText: "",
+        containerEl: e.currentTarget,
+      });
+    },
+    []
+  );
+
+  const handleReadContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const el = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
+      const linkUrl = el?.getAttribute("href") || null;
+      const selectedText = window.getSelection()?.toString() ?? "";
+      setCtxMenu({
+        x: e.clientX,
+        y: e.clientY,
+        linkUrl,
+        spell: null,
+        surface: "read",
+        selectedText,
+        containerEl: e.currentTarget,
+      });
     },
     []
   );
@@ -1386,7 +1598,7 @@ export default function GrimoireEditor({
     const unsub = window.electronAPI?.on("editor:spellcheck-context", (...args: unknown[]) => {
       const data = args[0] as SpellContext | undefined;
       if (!data || !data.misspelledWord) return;
-      setCtxMenu((prev) => (prev ? { ...prev, spell: data } : prev));
+      setCtxMenu((prev) => (prev && prev.surface === "edit" ? { ...prev, spell: data } : prev));
     });
     return () => { unsub?.(); };
   }, []);
@@ -1431,6 +1643,7 @@ export default function GrimoireEditor({
               tabIndex={0}
               style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)", height: "100%", outline: "none" }}
               onClick={handleLinkClick}
+              onContextMenu={handleReadContextMenu}
             >
               <MarkdownPreview content={body} onWikilinkClick={openNoteRespectingSetting} />
             </div>
@@ -1465,7 +1678,10 @@ export default function GrimoireEditor({
                   >
                     <X size={14} />
                   </button>
-                  <div style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}>
+                  <div
+                    style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}
+                    onContextMenu={handleReadContextMenu}
+                  >
                     <MarkdownPreview content={body} onWikilinkClick={openNoteRespectingSetting} />
                   </div>
                 </div>
@@ -1495,10 +1711,10 @@ export default function GrimoireEditor({
           <div
             style={{ display: "flex", flex: 1, overflow: "hidden", overflowX: "clip" }}
             onClick={handleLinkClick}
-            onContextMenu={handleContextMenu}
           >
             <div
               ref={milkdownScrollRef}
+              onContextMenu={handleContextMenu}
               style={{ flex: 1, minWidth: 0, overflowY: "auto", overflowX: "clip", background: "var(--bg)", borderRight: showPreview ? "1px solid var(--overlay)" : "none" }}
             >
               <MilkdownEditor
@@ -1532,7 +1748,10 @@ export default function GrimoireEditor({
                 >
                   <X size={14} />
                 </button>
-                <div style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}>
+                <div
+                  style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}
+                  onContextMenu={handleReadContextMenu}
+                >
                   <MarkdownPreview content={body} onWikilinkClick={openNoteRespectingSetting} />
                 </div>
               </div>
@@ -1545,6 +1764,16 @@ export default function GrimoireEditor({
             x={ctxMenu.x}
             y={ctxMenu.y}
             items={(() => {
+              if (ctxMenu.surface === "read") {
+                const isNoteLocked = readOnlyNoteIds.includes(noteId);
+                return buildReadContextMenuItems(
+                  ctxMenu.linkUrl,
+                  ctxMenu.selectedText,
+                  ctxMenu.containerEl,
+                  editorMode === "read" && !isNoteLocked,
+                  () => useStore.getState().setEditorMode("edit"),
+                );
+              }
               const spellItems = buildSpellSuggestionItems(ctxMenu.spell);
               const baseItems = buildEditorContextMenuItems(
                 ctxMenu.linkUrl,

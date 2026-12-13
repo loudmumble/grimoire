@@ -1487,26 +1487,12 @@ function App() {
       return;
     }
 
-    // Carry forward incomplete tasks from yesterday
-    const yesterday = new Date(today);
-    yesterday.setDate(today.getDate() - 1);
-    const yStr = localDateString(yesterday);
-    const yId = `daily/${yStr}.md`;
-    const yNote = st.notes.find((n) => n.id === yId || n.path === yId);
-    // Always read yesterday's content from disk (in-memory may be stale or empty from lazy loading)
-    let yContent = "";
-    if (yNote) {
-      try {
-        const { readNote } = await import("@/lib/vault");
-        yContent = await readNote(vp, yNote.path);
-      } catch { /* no yesterday note on disk */ }
-    }
-    const incompleteTasks = yContent
-      ? [...yContent.matchAll(/^- \[ \] .+$/gm)].map((m) => m[0]).join("\n")
-      : "";
-
-    const carrySection = incompleteTasks
-      ? `## Carried Over\n\n${incompleteTasks}\n\n`
+    // Carry forward incomplete tasks from the most recent prior daily note
+    // (up to 14 days back, including live unsaved edits and indented subtasks).
+    const { collectCarryForwardTasks } = await import("@/lib/taskToggle");
+    const carryList = await collectCarryForwardTasks(vp, dateStr);
+    const carrySection = carryList.length > 0
+      ? `## Carried Over\n\n${carryList.join("\n")}\n\n`
       : "";
     const now = Date.now();
     const rawContent = `# {{date}}\n\n${carrySection}## Journal\n\n## Tasks\n\n- [ ] \n\n## Notes\n\n`;

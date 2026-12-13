@@ -18,6 +18,7 @@ import { useShallow } from "zustand/react/shallow";
 import { advancedTablesExtension } from "./advancedTablesExtension";
 import { setActiveCmEditorView, getActiveCmEditorView } from "./cmEditorViewRef";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
+import { useCodeMirrorContextMenu } from "./CodeMirrorContextMenu";
 
 interface VimEditorProps {
   noteId: string;
@@ -236,10 +237,13 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
     [openNoteRespectingSetting]
   );
 
+  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef);
+
   return (
     <div style={{ display: "flex", height: "100%", overflow: "hidden", overflowX: "clip" }}>
       <div
         ref={containerRef}
+        onContextMenu={onContextMenu}
         style={{
           flex: 1,
           minWidth: 0,
@@ -249,6 +253,7 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
           borderRight: showPreview ? "1px solid var(--overlay)" : "none",
         }}
       />
+      {menuElement}
       {showPreview && (
         <div style={{ flex: 1, minWidth: 0, position: "relative", display: "flex", flexDirection: "column", overflow: "hidden" }}>
           <button
