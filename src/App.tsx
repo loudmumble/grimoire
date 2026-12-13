@@ -7,6 +7,7 @@ import { useStore, hydrateSecretsFromKeychain } from "@/store";
 import type { EditorMode, Note } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { computeReadingVars } from "@/lib/readingStyle";
+import { dropSelfWriteEchoes } from "@/lib/selfWriteEchoes";
 import { openNoteInNewWindow as openNoteInNewWindowAction } from "@/lib/noteActions";
 import { loadVault, writeNote as _writeNote, loadSnippets } from "@/lib/vault";
 import { applyHljsTheme } from "@/lib/hljsTheme";
@@ -34,7 +35,8 @@ import {
 } from "@/lib/connectors/connectorRuntime";
 
 // Wrapper that tracks self-writes to suppress file watcher false positives.
-const lastSelfWriteTime = { current: 0 };
+// Paths we saved recently, so the watcher can skip just their echoes.
+const recentSelfWrites = new Map<string, number>();
 // Per-note record of the exact bytes WE last wrote to disk. When a watcher or
 // Grip-sync event later reports the file changed, content matching this is our
 // own save echoing back — NOT an external edit — even if the editor has since
@@ -45,7 +47,7 @@ const lastWrittenContent = new Map<string, string>();
 const autoIndexTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 async function writeNote(vaultPath: string, notePath: string, content: string) {
-  lastSelfWriteTime.current = Date.now();
+  recentSelfWrites.set(notePath, Date.now());
   lastWrittenContent.set(notePath, content);
   const res = await _writeNote(vaultPath, notePath, content);
 
@@ -626,7 +628,7 @@ function App() {
         isHtmlFile(filePath)
           ? enqueueHtmlWrite(vault, filePath, async () => {
               await writeHtmlWithConflictCheck(vault, filePath, contentToSave);
-              lastSelfWriteTime.current = Date.now();
+              recentSelfWrites.set(filePath, Date.now());
               lastWrittenContent.set(filePath, contentToSave);
             })
           : writeNote(vault, filePath, contentToSave);
@@ -1235,11 +1237,15 @@ function App() {
 
     // Wait for initial load before starting the watcher
     const startDelay = setTimeout(() => {
-      watchDir(vaultPath, (deltas) => {
-        // Skip if we wrote a file ourselves within the last 3 seconds
-        if (Date.now() - lastSelfWriteTime.current < 3000) return;
+      watchDir(vaultPath, (rawDeltas) => {
         // Skip if initial load hasn't finished yet
         if (!initialLoadDone.current) return;
+        // Drop only the echoes of our own recent saves. Skipping the whole
+        // batch (the old behaviour) lost external changes that landed within
+        // 3s of any save, e.g. a note created by sync right after Ctrl+S.
+        const deltas = dropSelfWriteEchoes(rawDeltas, recentSelfWrites, Date.now());
+        if (deltas === null) return;
+        if (rawDeltas && rawDeltas.length > 0 && deltas.length === 0) return;
 
         if (!deltas || deltas.length === 0) {
           forceFullReload = true;

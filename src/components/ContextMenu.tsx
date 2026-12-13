@@ -206,6 +206,7 @@ function MenuItem({
       ref={ref}
       className="ctx-menu-item"
       role="menuitem"
+      data-menu-id={item.id}
       aria-disabled={item.disabled || undefined}
       data-focused={focused ? "true" : undefined}
       data-destructive={item.destructive ? "true" : undefined}
@@ -282,6 +283,8 @@ function MobileMenuItem({ item }: { item: MenuItemDef }) {
   return (
     <>
       <button
+        role="menuitem"
+        data-menu-id={item.id}
         disabled={item.disabled}
         onClick={() => {
           if (item.disabled) return;

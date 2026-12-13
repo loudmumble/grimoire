@@ -53,7 +53,7 @@ try {
   const nameInput = page.locator("input").first();
   await nameInput.waitFor({ state: "visible", timeout: 5000 });
   await nameInput.fill("Smoke Vault");
-  await page.getByRole("button", { name: "OK" }).click();
+  await page.getByRole("button", { name: "OK", exact: true }).click();
   await page.waitForTimeout(2500);
   check(existsSync(path.join(vault, "Welcome.md")), "New Vault created the folder with a Welcome note");
 

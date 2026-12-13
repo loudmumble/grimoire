@@ -28,7 +28,7 @@ const note = (path: string): Note => ({
 function build(surface: NoteMenuSurface, extra: Partial<NoteMenuOptions> = {}): MenuItemDef[] {
   const o: NoteMenuOptions = {
     surface, note: note("folder/a.md"), mobile: false, starred: false, editorMode: "edit",
-    onMakeCopy: () => {}, onRenameInline: () => {}, hasOtherTabs: true, hasTabsToRight: true,
+    onMakeCopy: vi.fn(), onRenameInline: vi.fn(), hasOtherTabs: true, hasTabsToRight: true,
     ...extra,
   };
   const raw = surface === "tab" ? buildTabMenu(o)
