@@ -13,7 +13,14 @@ import { defaultKeymap, historyKeymap, history, indentWithTab } from "@codemirro
 import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { advancedTablesExtension } from "./advancedTablesExtension";
-import { setActiveCmEditorView, getActiveCmEditorView, saveSourceCursor, restoreSourceCursor } from "./cmEditorViewRef";
+import {
+  setActiveCmEditorView,
+  getActiveCmEditorView,
+  saveSourceCursor,
+  restoreSourceCursor,
+  registerCmEditorViewForNote,
+  unregisterCmEditorViewForNote,
+} from "./cmEditorViewRef";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
 import { useCodeMirrorContextMenu } from "./CodeMirrorContextMenu";
 
@@ -138,6 +145,7 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
 
     viewRef.current = view;
     setActiveCmEditorView(view);
+    registerCmEditorViewForNote(noteId, view);
 
     let lastScrollTop = view.scrollDOM.scrollTop;
     const onScroll = () => {
@@ -180,6 +188,7 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
         scrollTop: view.scrollDOM.scrollTop > 0 ? view.scrollDOM.scrollTop : lastScrollTop,
         cursorPos: anchor,
       });
+      unregisterCmEditorViewForNote(noteId, view);
       if (getActiveCmEditorView() === view) setActiveCmEditorView(null);
       view.destroy();
       viewRef.current = null;
@@ -242,7 +251,7 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
     });
   }, [noteId, pendingScrollNoteId, pendingScrollLine]);
 
-  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef);
+  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef, noteId);
 
   return (
     <>

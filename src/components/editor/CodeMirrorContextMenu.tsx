@@ -3,11 +3,17 @@ import type { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import ContextMenu, { type MenuItemDef } from "@/components/ContextMenu";
 import { buildSpellSuggestionItems, type SpellContext } from "@/lib/spellcheck";
+import { buildEditorAISubmenu, type EditorAIAdapter } from "./editorAIActions";
+import { useStore } from "@/store";
+import { useShallow } from "zustand/react/shallow";
+import { useToast } from "@/components/ui/Toast";
 import {
-  Bold, Italic, Strikethrough, Highlighter, Code, Sigma,
-  List, ListOrdered, ListChecks, Heading1, Heading2, Heading3, Quote,
-  Minus, Code2, Table, MessageSquare, Link,
-  Scissors, Copy, ClipboardPaste, MousePointerClick,
+  Bold, Italic, Strikethrough, Highlighter, Code, Sigma, MessageSquareOff,
+  RemoveFormatting, List, ListOrdered, ListChecks, Heading1, Heading2, Heading3,
+  Heading4, Heading5, Heading6, Pilcrow, Quote, Minus, Code2, Table,
+  ImageIcon, MessageSquare, Link, ExternalLink, FileCode2, FilePlus2,
+  Bookmark, Calendar, Clock, Scissors, Copy, ClipboardPaste, ClipboardType,
+  MousePointerClick, Wand2,
 } from "lucide-react";
 
 const ICON_SIZE = 14;
@@ -58,6 +64,14 @@ function prefixCmLines(view: EditorView, prefix: string): void {
   const changes: { from: number; to: number; insert: string }[] = [];
   for (let ln = startLine.number; ln <= endLine.number; ln++) {
     const line = view.state.doc.line(ln);
+    if (!prefix) {
+      // Body: strip any heading/list/quote prefix
+      const existing = line.text.match(EXISTING_BLOCK_PREFIX_RE);
+      if (existing) {
+        changes.push({ from: line.from, to: line.from + existing[0].length, insert: "" });
+      }
+      continue;
+    }
     if (line.text.startsWith(prefix)) {
       changes.push({ from: line.from, to: line.from + prefix.length, insert: "" });
     } else {
@@ -69,7 +83,26 @@ function prefixCmLines(view: EditorView, prefix: string): void {
       }
     }
   }
-  view.dispatch({ changes });
+  if (changes.length > 0) view.dispatch({ changes });
+  view.focus();
+}
+
+function clearCmFormatting(view: EditorView): void {
+  const { from, to } = view.state.selection.main;
+  if (from === to) {
+    prefixCmLines(view, "");
+    return;
+  }
+  const sel = view.state.sliceDoc(from, to);
+  const cleaned = sel
+    .replace(/(\*\*|__|~~|==|%%)(.*?)\1/g, "$2")
+    .replace(/([*_`$])(.*?)\1/g, "$2")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^(?:-\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+|>\s+)/gm, "");
+  view.dispatch({
+    changes: { from, to, insert: cleaned },
+    selection: EditorSelection.range(from, from + cleaned.length),
+  });
   view.focus();
 }
 
@@ -82,7 +115,34 @@ function insertCmText(view: EditorView, text: string): void {
   view.focus();
 }
 
-export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | null>) {
+function currentDateStr(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function currentTimeStr(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function getParagraphAtPos(view: EditorView, pos: number): string {
+  const doc = view.state.doc;
+  const curLine = doc.lineAt(pos);
+  if (!curLine.text.trim()) return "";
+  let startLine = curLine.number;
+  while (startLine > 1 && doc.line(startLine - 1).text.trim() !== "") {
+    startLine--;
+  }
+  let endLine = curLine.number;
+  while (endLine < doc.lines && doc.line(endLine + 1).text.trim() !== "") {
+    endLine++;
+  }
+  const from = doc.line(startLine).from;
+  const to = doc.line(endLine).to;
+  return doc.sliceString(from, to).trim();
+}
+
+export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | null>, noteId?: string) {
   const [ctxMenu, setCtxMenu] = useState<CmContextMenuState | null>(null);
 
   const onContextMenu = useCallback((e: React.MouseEvent) => {
@@ -107,6 +167,7 @@ export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | n
     <CodeMirrorContextMenuOverlay
       ctxMenu={ctxMenu}
       viewRef={viewRef}
+      noteId={noteId}
       onClose={close}
     />
   ) : null;
@@ -117,23 +178,122 @@ export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | n
 function CodeMirrorContextMenuOverlay({
   ctxMenu,
   viewRef,
+  noteId,
   onClose,
 }: {
   ctxMenu: CmContextMenuState;
   viewRef: React.RefObject<EditorView | null>;
+  noteId?: string;
   onClose: () => void;
 }) {
+  const { aiPromptPresets, inlineAI, notes, activeNoteId } = useStore(useShallow((s) => ({
+    aiPromptPresets: s.aiPromptPresets,
+    inlineAI: s.inlineAI,
+    notes: s.notes,
+    activeNoteId: s.activeTabId ?? s.activeNoteId,
+  })));
+  const { addToast, removeToast } = useToast();
+
   const view = viewRef.current;
   const sel = view?.state.selection.main;
   const hasSelection = Boolean(sel && sel.from !== sel.to);
+  const resolvedNoteId = noteId ?? activeNoteId;
+  const targetNote = notes.find((n) => n.id === resolvedNoteId);
+
+  const cmAIAdapter: EditorAIAdapter = {
+    capture: () => {
+      const v = viewRef.current;
+      if (!v) return null;
+      const { from, to } = v.state.selection.main;
+      const doc = v.state.doc;
+      const isSel = from !== to;
+      const selectionText = isSel ? v.state.sliceDoc(from, to) : "";
+      const fallbackText = isSel ? selectionText : (getParagraphAtPos(v, from) || doc.toString());
+      return {
+        hasSelection: isSel,
+        selectionText,
+        fallbackText,
+        apply: (result, mode) => {
+          if (viewRef.current !== v || v.state.doc !== doc) return false;
+          if (mode === "append-after") {
+            const insertAt = isSel ? to : v.state.doc.lineAt(to).to;
+            const sep = insertAt > 0 && v.state.sliceDoc(insertAt - 1, insertAt) !== "\n" ? "\n\n" : "\n";
+            v.dispatch({
+              changes: { from: insertAt, to: insertAt, insert: `${sep}${result}` },
+              selection: EditorSelection.cursor(insertAt + sep.length + result.length),
+            });
+          } else {
+            v.dispatch({
+              changes: { from, to, insert: result },
+              selection: EditorSelection.cursor(from + result.length),
+            });
+          }
+          v.focus();
+          return true;
+        },
+      };
+    },
+  };
+
+  const aiSubmenu = buildEditorAISubmenu(cmAIAdapter, {
+    presets: aiPromptPresets,
+    inlineAI,
+    noteTitle: targetNote?.title,
+    noteContent: view?.state.doc.toString() ?? targetNote?.content,
+    noteFilename: targetNote?.path.split("/").pop(),
+    addToast,
+    removeToast,
+  });
+
+  const pasteBoundPlainText = () => {
+    const v = viewRef.current;
+    if (!v) return;
+    const capturedDoc = v.state.doc;
+    const { from, to } = v.state.selection.main;
+    void navigator.clipboard.readText().then((text) => {
+      if (!text || viewRef.current !== v || v.state.doc !== capturedDoc) return;
+      v.dispatch({
+        changes: { from, to, insert: text },
+        selection: EditorSelection.cursor(from + text.length),
+      });
+      v.focus();
+    }).catch(() => { /* ignore */ });
+  };
 
   const spellItems = buildSpellSuggestionItems(ctxMenu.spell);
   const baseItems: MenuItemDef[] = [
+    {
+      label: "AI Agent",
+      icon: <Wand2 size={ICON_SIZE} />,
+      submenu: aiSubmenu,
+    },
+    { separator: true, label: "" },
     {
       label: "Add link",
       icon: <Link size={ICON_SIZE} />,
       shortcut: "Ctrl+K",
       onClick: () => { if (viewRef.current) wrapCmSelection(viewRef.current, "[[", "]]"); },
+    },
+    {
+      label: "Add external link",
+      icon: <ExternalLink size={ICON_SIZE} />,
+      onClick: () => {
+        const v = viewRef.current;
+        if (!v) return;
+        const { from, to } = v.state.selection.main;
+        const text = v.state.sliceDoc(from, to) || "link";
+        const md = `[${text}](https://)`;
+        v.dispatch({
+          changes: { from, to, insert: md },
+          selection: EditorSelection.cursor(from + md.length - 1),
+        });
+        v.focus();
+      },
+    },
+    {
+      label: "Add embed",
+      icon: <FileCode2 size={ICON_SIZE} />,
+      onClick: () => { if (viewRef.current) wrapCmSelection(viewRef.current, "![[", "]]"); },
     },
     { separator: true, label: "" },
     {
@@ -146,6 +306,9 @@ function CodeMirrorContextMenuOverlay({
         { separator: true, label: "" },
         { label: "Code", icon: <Code size={ICON_SIZE} />, onClick: () => { if (viewRef.current) wrapCmSelection(viewRef.current, "`"); } },
         { label: "Math", icon: <Sigma size={ICON_SIZE} />, onClick: () => { if (viewRef.current) wrapCmSelection(viewRef.current, "$"); } },
+        { label: "Comment", icon: <MessageSquareOff size={ICON_SIZE} />, onClick: () => { if (viewRef.current) wrapCmSelection(viewRef.current, "%%"); } },
+        { separator: true, label: "" },
+        { label: "Clear formatting", icon: <RemoveFormatting size={ICON_SIZE} />, onClick: () => { if (viewRef.current) clearCmFormatting(viewRef.current); } },
       ],
     },
     {
@@ -158,17 +321,29 @@ function CodeMirrorContextMenuOverlay({
         { label: "Heading 1", icon: <Heading1 size={ICON_SIZE} />, onClick: () => { if (viewRef.current) prefixCmLines(viewRef.current, "# "); } },
         { label: "Heading 2", icon: <Heading2 size={ICON_SIZE} />, onClick: () => { if (viewRef.current) prefixCmLines(viewRef.current, "## "); } },
         { label: "Heading 3", icon: <Heading3 size={ICON_SIZE} />, onClick: () => { if (viewRef.current) prefixCmLines(viewRef.current, "### "); } },
+        { label: "Heading 4", icon: <Heading4 size={ICON_SIZE} />, onClick: () => { if (viewRef.current) prefixCmLines(viewRef.current, "#### "); } },
+        { label: "Heading 5", icon: <Heading5 size={ICON_SIZE} />, onClick: () => { if (viewRef.current) prefixCmLines(viewRef.current, "##### "); } },
+        { label: "Heading 6", icon: <Heading6 size={ICON_SIZE} />, onClick: () => { if (viewRef.current) prefixCmLines(viewRef.current, "###### "); } },
         { separator: true, label: "" },
+        { label: "Body", icon: <Pilcrow size={ICON_SIZE} />, onClick: () => { if (viewRef.current) prefixCmLines(viewRef.current, ""); } },
         { label: "Quote", icon: <Quote size={ICON_SIZE} />, onClick: () => { if (viewRef.current) prefixCmLines(viewRef.current, "> "); } },
       ],
     },
     {
       label: "Insert",
       submenu: [
-        { label: "Horizontal rule", icon: <Minus size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n---\n"); } },
-        { label: "Code block", icon: <Code2 size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n```\n\n```\n"); } },
+        { label: "Footnote", icon: <Bookmark size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "[^1]\n\n[^1]: "); } },
+        { label: "Template…", icon: <FilePlus2 size={ICON_SIZE} />, onClick: () => window.dispatchEvent(new CustomEvent("grimoire:insert-template", { detail: { noteId: resolvedNoteId } })) },
         { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n| Column 1 | Column 2 |\n| --- | --- |\n| | |\n"); } },
         { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n> [!info] Note\n> \n"); } },
+        { label: "Horizontal rule", icon: <Minus size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n---\n"); } },
+        { label: "Code block", icon: <Code2 size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n```\n\n```\n"); } },
+        { label: "Math block", icon: <Sigma size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n$$\n\n$$\n"); } },
+        { label: "Image", icon: <ImageIcon size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "![alt](url)"); } },
+        { label: "Embed", icon: <FileCode2 size={ICON_SIZE} />, onClick: () => { if (viewRef.current) wrapCmSelection(viewRef.current, "![[", "]]"); } },
+        { separator: true, label: "" },
+        { label: "Current date", icon: <Calendar size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, currentDateStr()); } },
+        { label: "Current time", icon: <Clock size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, currentTimeStr()); } },
       ],
     },
     { separator: true, label: "" },
@@ -208,15 +383,14 @@ function CodeMirrorContextMenuOverlay({
       label: "Paste",
       icon: <ClipboardPaste size={ICON_SIZE} />,
       shortcut: "Ctrl+V",
-      onClick: () => {
-        navigator.clipboard.readText().then((text) => {
-          const v = viewRef.current;
-          if (!v || !text) return;
-          insertCmText(v, text);
-        }).catch(() => { /* ignore */ });
-      },
+      onClick: pasteBoundPlainText,
     },
-    { separator: true, label: "" },
+    {
+      label: "Paste as plain text",
+      icon: <ClipboardType size={ICON_SIZE} />,
+      shortcut: "Ctrl+Shift+V",
+      onClick: pasteBoundPlainText,
+    },
     {
       label: "Select all",
       icon: <MousePointerClick size={ICON_SIZE} />,

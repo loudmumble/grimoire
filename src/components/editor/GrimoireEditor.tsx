@@ -17,7 +17,7 @@ import { AllSelection, EditorState, Plugin, PluginKey, TextSelection } from "@mi
 import { liftListItem, wrapInList } from "prosemirror-schema-list";
 import { wrapIn, lift, toggleMark } from "prosemirror-commands";
 import React from "react";
-import { useStore, type Note, type AIRoleConfig } from "@/store";
+import { useStore, type Note } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { parseWikilinkTarget, resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
 import MarkdownPreview from "./MarkdownPreview";
@@ -40,18 +40,27 @@ import { navigationKeymapPlugin } from "./navigationKeymap";
 import { codeBlockGapCursorKeymap, gapCursorBase } from "./codeBlockGapCursor";
 import ContextMenu, { MenuItemDef } from "@/components/ContextMenu";
 import { buildSpellSuggestionItems, type SpellContext } from "@/lib/spellcheck";
-import { streamChat } from "@/lib/aiClient";
+import { buildEditorAISubmenu, type EditorAIAdapter } from "./editorAIActions";
+import { useToast } from "@/components/ui/Toast";
 import {
   Bold, Italic, Strikethrough, Highlighter, Code, Sigma, MessageSquareOff,
   RemoveFormatting, List, ListOrdered, ListChecks, Heading1, Heading2,
   Heading3, Heading4, Heading5, Heading6, Pilcrow, Quote, Minus, Code2,
   Table, ImageIcon, MessageSquare, Link, ExternalLink, Scissors, Copy,
-  ClipboardPaste, ClipboardType, MousePointerClick, X, Wand2, Sparkles,
-  Expand, PenLine,
+  ClipboardPaste, ClipboardType, MousePointerClick, X, Wand2, PenLine,
+  FileCode2, FilePlus2, Bookmark, Calendar, Clock, Trash2, Plus,
 } from "lucide-react";
 import "./milkdownTheme.css";
 
-import { getActiveEditorView, setActiveEditorView, setActiveMarkdownGetter, registerMarkdownGetter, unregisterMarkdownGetter } from "./editorViewRef";
+import {
+  getActiveEditorView,
+  setActiveEditorView,
+  setActiveMarkdownGetter,
+  registerMarkdownGetter,
+  unregisterMarkdownGetter,
+  registerEditorViewForNote,
+  unregisterEditorViewForNote,
+} from "./editorViewRef";
 import { cleanContent } from "@/lib/cleanContent";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
 
@@ -564,124 +573,218 @@ function buildParagraphSubmenu(): MenuItemDef[] {
   ];
 }
 
-function buildInsertSubmenu(): MenuItemDef[] {
+function currentDateStr(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function currentTimeStr(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function insertMathBlock(): void {
+  const view = getActiveEditorView();
+  if (!view) return;
+  const mathBlock = view.state.schema.nodes.math_block;
+  if (mathBlock) {
+    insertBlockNode(() => mathBlock.create({ value: "" }), true);
+    return;
+  }
+  pmReplaceSelection("\n$$\n\n$$\n");
+}
+
+function buildInsertSubmenu(noteId: string): MenuItemDef[] {
   return [
+    { label: "Footnote", icon: <Bookmark size={ICON_SIZE} />, onClick: () => pmReplaceSelection("[^1]") },
+    { label: "Template…", icon: <FilePlus2 size={ICON_SIZE} />, onClick: () => window.dispatchEvent(new CustomEvent("grimoire:insert-template", { detail: { noteId } })) },
+    { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: insertTable },
+    { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: insertCallout },
     { label: "Horizontal rule", icon: <Minus size={ICON_SIZE} />, onClick: insertHorizontalRule },
     { label: "Code block", icon: <Code2 size={ICON_SIZE} />, onClick: insertCodeBlock },
-    { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: insertTable },
+    { label: "Math block", icon: <Sigma size={ICON_SIZE} />, onClick: insertMathBlock },
     { label: "Image", icon: <ImageIcon size={ICON_SIZE} />, onClick: insertImage },
+    { label: "Embed", icon: <FileCode2 size={ICON_SIZE} />, onClick: () => wrapSelection("![[", "]]") },
     { separator: true, label: "" },
-    { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: insertCallout },
+    { label: "Current date", icon: <Calendar size={ICON_SIZE} />, onClick: () => pmReplaceSelection(currentDateStr()) },
+    { label: "Current time", icon: <Clock size={ICON_SIZE} />, onClick: () => pmReplaceSelection(currentTimeStr()) },
   ];
 }
 
-function buildAISubmenu(presets: { id: string; name: string; prompt: string }[], inlineAI: AIRoleConfig): MenuItemDef[] {
-  const items: MenuItemDef[] = [
+function buildTableSubmenu(): MenuItemDef[] | null {
+  const view = getActiveEditorView();
+  if (!view) return null;
+  const { $from } = view.state.selection;
+  const tableDepth = findAncestorDepth($from, "table");
+  if (tableDepth < 0) return null;
+
+  const findRowAndCol = () => {
+    const v = getActiveEditorView();
+    if (!v) return null;
+    const { $from: f } = v.state.selection;
+    const tDepth = findAncestorDepth(f, "table");
+    if (tDepth < 0) return null;
+    const tablePos = f.before(tDepth);
+    const tableNode = f.node(tDepth);
+    const rowIdx = f.index(tDepth);
+    const rowDepth = tDepth + 1;
+    const colIdx = rowDepth < f.depth ? f.index(rowDepth) : 0;
+    return { view: v, tablePos, tableNode, rowIdx, colIdx };
+  };
+
+  const replaceTable = (
+    mutateRows: (rows: import("@milkdown/prose/model").Node[], rowIdx: number, colIdx: number, schema: import("@milkdown/prose/model").Schema) => import("@milkdown/prose/model").Node[] | null,
+  ) => {
+    const ctx = findRowAndCol();
+    if (!ctx) return;
+    const { view: v, tablePos, tableNode, rowIdx, colIdx } = ctx;
+    const rows: import("@milkdown/prose/model").Node[] = [];
+    tableNode.forEach((child) => rows.push(child));
+    const nextRows = mutateRows(rows, rowIdx, colIdx, v.state.schema);
+    if (nextRows === null) {
+      v.dispatch(v.state.tr.delete(tablePos, tablePos + tableNode.nodeSize));
+      v.focus();
+      return;
+    }
+    const nextTable = tableNode.type.create(tableNode.attrs, nextRows);
+    v.dispatch(v.state.tr.replaceWith(tablePos, tablePos + tableNode.nodeSize, nextTable));
+    v.focus();
+  };
+
+  const makeEmptyRow = (colCount: number, schema: import("@milkdown/prose/model").Schema) => {
+    const { table_row, table_cell, paragraph } = schema.nodes;
+    if (!table_row || !table_cell || !paragraph) return null;
+    const cells = Array.from({ length: Math.max(1, colCount) }, () => table_cell.create(null, paragraph.create()));
+    return table_row.create(null, cells);
+  };
+
+  return [
     {
-      label: "Summarize", icon: <Sparkles size={ICON_SIZE} />,
-      onClick: async () => {
-        const applySafeReplacement = (view: EditorView, from: number, to: number, expectedText: string, result: string) => {
-          if (getActiveEditorView() !== view) return;
-          const size = view.state.doc.content.size;
-          if (from < 0 || to > size || from > to) return;
-          if (view.state.doc.textBetween(from, to, " ", " ") !== expectedText) return;
-          view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.text(result)));
-          view.focus();
-        };
-        const view = getActiveEditorView();
-        if (!view) return;
-        const { from, to } = view.state.selection;
-        if (from === to) return;
-        const text = view.state.doc.textBetween(from, to, " ", " ");
-        if (!text.trim()) return;
-        try {
-          let result = "";
-          for await (const chunk of streamChat(inlineAI, [{ role: "user", content: `Summarize the following text concisely:\n\n${text}` }])) {
-            result += chunk;
-          }
-          applySafeReplacement(view, from, to, text, result);
-        } catch (err) { console.error("AI summarize error:", err); }
-      },
+      label: "Add row above",
+      icon: <Plus size={ICON_SIZE} />,
+      onClick: () => replaceTable((rows, rowIdx, _colIdx, schema) => {
+        const colCount = rows[0]?.childCount ?? 2;
+        const newRow = makeEmptyRow(colCount, schema);
+        if (!newRow) return rows;
+        const insertIdx = Math.max(1, rowIdx);
+        return [...rows.slice(0, insertIdx), newRow, ...rows.slice(insertIdx)];
+      }),
     },
     {
-      label: "Expand", icon: <Expand size={ICON_SIZE} />,
-      onClick: async () => {
-        const view = getActiveEditorView();
-        if (!view) return;
-        const { from, to } = view.state.selection;
-        if (from === to) return;
-        const text = view.state.doc.textBetween(from, to, " ", " ");
-        if (!text.trim()) return;
-        try {
-          let result = "";
-          for await (const chunk of streamChat(inlineAI, [{ role: "user", content: `Expand and elaborate on the following text while keeping the same style:\n\n${text}` }])) {
-            result += chunk;
-          }
-          if (getActiveEditorView() !== view) return;
-          const size = view.state.doc.content.size;
-          if (from >= 0 && to <= size && from <= to && view.state.doc.textBetween(from, to, " ", " ") === text) {
-            view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.text(result)));
-            view.focus();
-          }
-        } catch (err) { console.error("AI expand error:", err); }
-      },
+      label: "Add row below",
+      icon: <Plus size={ICON_SIZE} />,
+      onClick: () => replaceTable((rows, rowIdx, _colIdx, schema) => {
+        const colCount = rows[0]?.childCount ?? 2;
+        const newRow = makeEmptyRow(colCount, schema);
+        if (!newRow) return rows;
+        const insertIdx = rowIdx + 1;
+        return [...rows.slice(0, insertIdx), newRow, ...rows.slice(insertIdx)];
+      }),
     },
     {
-      label: "Rewrite", icon: <PenLine size={ICON_SIZE} />,
-      onClick: async () => {
-        const view = getActiveEditorView();
-        if (!view) return;
-        const { from, to } = view.state.selection;
-        if (from === to) return;
-        const text = view.state.doc.textBetween(from, to, " ", " ");
-        if (!text.trim()) return;
-        try {
-          let result = "";
-          for await (const chunk of streamChat(inlineAI, [{ role: "user", content: `Rewrite the following text to improve clarity and flow while preserving the meaning:\n\n${text}` }])) {
-            result += chunk;
-          }
-          if (getActiveEditorView() !== view) return;
-          const size = view.state.doc.content.size;
-          if (from >= 0 && to <= size && from <= to && view.state.doc.textBetween(from, to, " ", " ") === text) {
-            view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.text(result)));
-            view.focus();
-          }
-        } catch (err) { console.error("AI rewrite error:", err); }
-      },
+      label: "Add column before",
+      icon: <Plus size={ICON_SIZE} />,
+      onClick: () => replaceTable((rows, _rowIdx, colIdx, schema) => {
+        const { table_header, table_cell, paragraph } = schema.nodes;
+        if (!table_header || !table_cell || !paragraph) return rows;
+        return rows.map((row, r) => {
+          const cells: import("@milkdown/prose/model").Node[] = [];
+          row.forEach((c) => cells.push(c));
+          const newCell = (r === 0 ? table_header : table_cell).create(null, paragraph.create());
+          cells.splice(colIdx, 0, newCell);
+          return row.type.create(row.attrs, cells);
+        });
+      }),
+    },
+    {
+      label: "Add column after",
+      icon: <Plus size={ICON_SIZE} />,
+      onClick: () => replaceTable((rows, _rowIdx, colIdx, schema) => {
+        const { table_header, table_cell, paragraph } = schema.nodes;
+        if (!table_header || !table_cell || !paragraph) return rows;
+        return rows.map((row, r) => {
+          const cells: import("@milkdown/prose/model").Node[] = [];
+          row.forEach((c) => cells.push(c));
+          const newCell = (r === 0 ? table_header : table_cell).create(null, paragraph.create());
+          cells.splice(colIdx + 1, 0, newCell);
+          return row.type.create(row.attrs, cells);
+        });
+      }),
+    },
+    { separator: true, label: "" },
+    {
+      label: "Delete row",
+      icon: <Trash2 size={ICON_SIZE} />,
+      onClick: () => replaceTable((rows, rowIdx, _colIdx, schema) => {
+        // Milkdown GFM tables require 1 table_header_row + at least 1 table_row.
+        if (rows.length <= 2) return null;
+        if (rowIdx === 0) {
+          const { table_header_row, table_header } = schema.nodes;
+          if (!table_header_row || !table_header) return null;
+          const promotedCells: import("@milkdown/prose/model").Node[] = [];
+          rows[1].forEach((c) => promotedCells.push(table_header.create(c.attrs, c.content)));
+          return [table_header_row.create(rows[0].attrs, promotedCells), ...rows.slice(2)];
+        }
+        return rows.filter((_, i) => i !== rowIdx);
+      }),
+    },
+    {
+      label: "Delete column",
+      icon: <Trash2 size={ICON_SIZE} />,
+      onClick: () => replaceTable((rows, _rowIdx, colIdx) => {
+        if ((rows[0]?.childCount ?? 0) <= 1) return null;
+        return rows.map((row) => {
+          const cells: import("@milkdown/prose/model").Node[] = [];
+          row.forEach((c, _off, i) => { if (i !== colIdx) cells.push(c); });
+          return row.type.create(row.attrs, cells);
+        });
+      }),
+    },
+    {
+      label: "Delete table",
+      icon: <Trash2 size={ICON_SIZE} />,
+      destructive: true,
+      onClick: () => replaceTable(() => null),
     },
   ];
+}
 
-  if (presets.length > 0) {
-    items.push({ separator: true, label: "" });
-    for (const preset of presets) {
-      items.push({
-        label: preset.name, icon: <Wand2 size={ICON_SIZE} />,
-        onClick: async () => {
-          const view = getActiveEditorView();
-          if (!view) return;
-          const { from, to } = view.state.selection;
-          if (from === to) return;
-          const text = view.state.doc.textBetween(from, to, " ", " ");
-          if (!text.trim()) return;
-          try {
-            let result = "";
-            const prompt = preset.prompt.includes(text) ? preset.prompt : `${preset.prompt}\n\n${text}`;
-            for await (const chunk of streamChat(inlineAI, [{ role: "user", content: prompt }])) {
-              result += chunk;
-            }
-            if (getActiveEditorView() !== view) return;
-            const size = view.state.doc.content.size;
-            if (from >= 0 && to <= size && from <= to && view.state.doc.textBetween(from, to, " ", " ") === text) {
-              view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.text(result)));
-              view.focus();
-            }
-          } catch (err) { console.error("AI preset error:", err); }
+function createProseMirrorAIAdapter(containerRef: React.RefObject<HTMLDivElement | null>): EditorAIAdapter {
+  return {
+    capture: () => {
+      const view = getActiveEditorView();
+      if (!view) return null;
+      if (containerRef.current && !containerRef.current.contains(view.dom)) return null;
+      const { from, to, $from } = view.state.selection;
+      const hasSelection = from !== to;
+      const selectionText = hasSelection ? view.state.doc.textBetween(from, to, " ", " ") : "";
+      const currentBlockText = $from.parent.textContent.trim();
+      const fallbackText = currentBlockText || view.state.doc.textBetween(0, view.state.doc.content.size, "\n", "\n");
+      const capturedDoc = view.state.doc;
+      return {
+        hasSelection,
+        selectionText,
+        fallbackText,
+        apply: (result, mode) => {
+          if (getActiveEditorView() !== view) return false;
+          if (containerRef.current && !containerRef.current.contains(view.dom)) return false;
+          if (view.state.doc !== capturedDoc) return false;
+          const size = view.state.doc.content.size;
+          if (from < 0 || to > size || from > to) return false;
+          if (mode === "append-after") {
+            const insertPos = hasSelection ? to : Math.min($from.end(), size);
+            view.dispatch(view.state.tr.insertText(` ${result}`, insertPos, insertPos));
+          } else if (hasSelection) {
+            view.dispatch(view.state.tr.replaceWith(from, to, view.state.schema.text(result)));
+          } else {
+            view.dispatch(view.state.tr.insertText(result, from, from));
+          }
+          view.focus();
+          return true;
         },
-      });
-    }
-  }
-
-  return items;
+      };
+    },
+  };
 }
 
 function buildReadContextMenuItems(
@@ -735,6 +838,8 @@ function buildReadContextMenuItems(
 }
 
 function buildEditorContextMenuItems(
+  noteId: string,
+  containerRef: React.RefObject<HTMLDivElement | null>,
   linkUrl: string | null,
   aiSubmenu: MenuItemDef[] | undefined,
   vaultPathRef: React.MutableRefObject<string | null>,
@@ -742,12 +847,20 @@ function buildEditorContextMenuItems(
 ): MenuItemDef[] {
   const activeView = getActiveEditorView();
   const hasSelection = Boolean(activeView && activeView.state.selection.from !== activeView.state.selection.to);
+  const tableSubmenu = buildTableSubmenu();
 
   const linkItems: MenuItemDef[] = linkUrl?.startsWith("http")
-    ? [{ label: "Open in browser", icon: <ExternalLink size={ICON_SIZE} />, onClick: () => window.open(linkUrl, "_blank") }, { separator: true, label: "" }]
+    ? [
+        { label: "Open in browser", icon: <ExternalLink size={ICON_SIZE} />, onClick: () => window.open(linkUrl, "_blank") },
+        { label: "Copy link URL", icon: <Link size={ICON_SIZE} />, onClick: () => { navigator.clipboard.writeText(linkUrl).catch(() => { /* ignore */ }); } },
+        { separator: true, label: "" },
+      ]
     : [];
   const aiItems: MenuItemDef[] = aiSubmenu && aiSubmenu.length > 0
-    ? [{ label: "AI Agent", icon: <Wand2 size={ICON_SIZE} />, submenu: aiSubmenu, disabled: !hasSelection }, { separator: true, label: "" }]
+    ? [{ label: "AI Agent", icon: <Wand2 size={ICON_SIZE} />, submenu: aiSubmenu }, { separator: true, label: "" }]
+    : [];
+  const tableItems: MenuItemDef[] = tableSubmenu
+    ? [{ label: "Table", icon: <Table size={ICON_SIZE} />, submenu: tableSubmenu }, { separator: true, label: "" }]
     : [];
   return [
     ...linkItems,
@@ -781,12 +894,19 @@ function buildEditorContextMenuItems(
         pmReplaceSelection(`[${text}](https://)`);
       },
     },
+    {
+      label: "Add embed", icon: <FileCode2 size={ICON_SIZE} />,
+      onClick: () => {
+        wrapSelection("![[", "]]");
+      },
+    },
     { separator: true, label: "" },
+    ...tableItems,
     { label: "Format", submenu: buildFormatSubmenu() },
     { separator: true, label: "" },
     { label: "Paragraph", submenu: buildParagraphSubmenu() },
     { separator: true, label: "" },
-    { label: "Insert", submenu: buildInsertSubmenu() },
+    { label: "Insert", submenu: buildInsertSubmenu(noteId) },
     { separator: true, label: "" },
     {
       label: "Cut", icon: <Scissors size={ICON_SIZE} />, shortcut: "Ctrl+X", disabled: !hasSelection,
@@ -795,10 +915,13 @@ function buildEditorContextMenuItems(
         if (!view) return;
         const { from, to } = view.state.selection;
         if (from === to) return;
+        const capturedDoc = view.state.doc;
         const text = view.state.doc.textBetween(from, to, "\n");
-        navigator.clipboard.writeText(text).catch((err) => console.warn("Clipboard write failed:", err));
-        view.dispatch(view.state.tr.deleteSelection());
-        view.focus();
+        void navigator.clipboard.writeText(text).then(() => {
+          if (getActiveEditorView() !== view || view.state.doc !== capturedDoc) return;
+          view.dispatch(view.state.tr.delete(from, to));
+          view.focus();
+        }).catch((err) => console.warn("Clipboard write failed:", err));
       },
     },
     {
@@ -862,8 +985,18 @@ function buildEditorContextMenuItems(
     {
       label: "Paste as plain text", icon: <ClipboardType size={ICON_SIZE} />, shortcut: "Ctrl+Shift+V",
       onClick: () => {
-        navigator.clipboard.readText().then((text) => {
-          pmReplaceSelection(text);
+        const view = getActiveEditorView();
+        if (!view) return;
+        if (containerRef.current && !containerRef.current.contains(view.dom)) return;
+        const capturedDoc = view.state.doc;
+        const { from, to } = view.state.selection;
+        void navigator.clipboard.readText().then((text) => {
+          if (!text) return;
+          if (getActiveEditorView() !== view) return;
+          if (containerRef.current && !containerRef.current.contains(view.dom)) return;
+          if (view.state.doc !== capturedDoc) return;
+          view.dispatch(view.state.tr.insertText(text, from, to));
+          view.focus();
         }).catch((err) => {
           console.warn("Clipboard read failed:", err);
         });
@@ -1137,6 +1270,7 @@ function MilkdownEditor({
         return dirty ? serializeNow() : null;
       };
       registerMarkdownGetter(noteId, gatedGetter);
+      registerEditorViewForNote(noteId, view);
       capturedSerializer = gatedGetter;
       const markEdited = () => { editedRef.current = true; };
       view.dom.addEventListener("input", markEdited);
@@ -1161,6 +1295,9 @@ function MilkdownEditor({
       if (capturedSerializer) {
         unregisterMarkdownGetter(noteId, capturedSerializer);
       }
+      if (capturedView) {
+        unregisterEditorViewForNote(noteId, capturedView);
+      }
       if (getActiveEditorView() === capturedView) {
         setActiveEditorView(null);
         setActiveMarkdownGetter(null);
@@ -1180,6 +1317,7 @@ export default function GrimoireEditor({
   externalVersion = 0,
   contentReady = true,
 }: GrimoireEditorProps) {
+  const { addToast, removeToast } = useToast();
   const {
     showPreview, setShowPreview, notes, openNoteRespectingSetting, addNote, vaultPath, vimMode,
     linkAutocompleteEnabled, calloutsEnabled, noteEmbedsEnabled, spellCheck,
@@ -1835,9 +1973,20 @@ export default function GrimoireEditor({
                 );
               }
               const spellItems = buildSpellSuggestionItems(ctxMenu.spell);
+              const currentNoteObj = notes.find((n) => n.id === noteId);
               const baseItems = buildEditorContextMenuItems(
+                noteId,
+                editorContainerRef,
                 ctxMenu.linkUrl,
-                buildAISubmenu(aiPromptPresets, inlineAI),
+                buildEditorAISubmenu(createProseMirrorAIAdapter(editorContainerRef), {
+                  presets: aiPromptPresets,
+                  inlineAI,
+                  noteTitle: currentNoteObj?.title,
+                  noteContent: content,
+                  noteFilename: currentNoteObj?.path.split("/").pop(),
+                  addToast,
+                  removeToast,
+                }),
                 vaultPathRef,
                 attachmentFolderRef
               );

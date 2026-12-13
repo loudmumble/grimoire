@@ -16,7 +16,12 @@ import { useStore } from "@/store";
 import { X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { advancedTablesExtension } from "./advancedTablesExtension";
-import { setActiveCmEditorView, getActiveCmEditorView } from "./cmEditorViewRef";
+import {
+  setActiveCmEditorView,
+  getActiveCmEditorView,
+  registerCmEditorViewForNote,
+  unregisterCmEditorViewForNote,
+} from "./cmEditorViewRef";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
 import { useCodeMirrorContextMenu } from "./CodeMirrorContextMenu";
 
@@ -151,6 +156,7 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
 
     viewRef.current = view;
     setActiveCmEditorView(view);
+    registerCmEditorViewForNote(noteId, view);
 
     let lastScrollTop = view.scrollDOM.scrollTop;
     const onScroll = () => {
@@ -184,6 +190,7 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
         scrollTop: view.scrollDOM.scrollTop > 0 ? view.scrollDOM.scrollTop : lastScrollTop,
         cursorPos: view.state.selection.main.anchor,
       });
+      unregisterCmEditorViewForNote(noteId, view);
       if (getActiveCmEditorView() === view) setActiveCmEditorView(null);
       view.destroy();
       viewRef.current = null;
@@ -249,7 +256,7 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
     [openNoteRespectingSetting]
   );
 
-  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef);
+  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef, noteId);
 
   return (
     <div style={{ display: "flex", height: "100%", overflow: "hidden", overflowX: "clip" }}>
