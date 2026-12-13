@@ -8,7 +8,7 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: true,
-    include: ["src/**/__tests__/**/*.test.ts", "electron/**/__tests__/**/*.test.ts"],
+    include: ["src/**/__tests__/**/*.test.ts", "src/**/__tests__/**/*.test.tsx", "electron/**/__tests__/**/*.test.ts"],
     exclude: process.env.PERF_EVAL === "1" ? [] : ["**/perfEval.test.ts"],
   },
 });

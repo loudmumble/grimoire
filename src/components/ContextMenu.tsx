@@ -1,6 +1,9 @@
+import { normalizeMenuItems } from "@/components/menus/menuModel";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 
 export interface MenuItemDef {
+  /** Stable id used by the parity spec and tests (e.g. "file.export-pdf"). */
+  id?: string;
   label: string;
   icon?: React.ReactNode;
   shortcut?: string;
@@ -10,6 +13,8 @@ export interface MenuItemDef {
   separator?: boolean;
   submenu?: MenuItemDef[];
   tooltip?: string;
+  /** Leave the item out of the menu (separators around it are tidied up). */
+  hidden?: boolean;
 }
 
 export interface ContextMenuProps {
@@ -348,10 +353,11 @@ function MobileContextSheet({ items, onClose }: { items: MenuItemDef[]; onClose:
 /* ── Root context menu ───────────────────────────────────────────────── */
 
 export default function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
+  const clean = useMemo(() => normalizeMenuItems(items), [items]);
   if (isMobilePlatform()) {
-    return <MobileContextSheet items={items} onClose={onClose} />;
+    return <MobileContextSheet items={clean} onClose={onClose} />;
   }
-  return <DesktopContextMenu x={x} y={y} items={items} onClose={onClose} />;
+  return <DesktopContextMenu x={x} y={y} items={clean} onClose={onClose} />;
 }
 
 function DesktopContextMenu({ x, y, items, onClose }: ContextMenuProps) {
