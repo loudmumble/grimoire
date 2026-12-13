@@ -245,20 +245,39 @@ export default function VaultSearch({ onClose }: { onClose: () => void }) {
           for (const [p, rank] of keywordRank.entries()) {
             rrfScores.set(p, (rrfScores.get(p) ?? 0) + 1 / (60 + rank));
           }
+          const attachFolder = defaultAttachmentFolder || "attachments";
           semHits.forEach((hit, idx) => {
             if (!hit?.path) return;
+            const note = noteMap.get(hit.path);
+            if (!note) return;
+            if (excludeAttachmentsFromSearch && (note.path.startsWith(attachFolder + "/") || note.path === attachFolder)) {
+              return;
+            }
+            if (parsed.fileFilter) {
+              const needle = vaultSearchCaseSensitive ? parsed.fileFilter : parsed.fileFilter.toLowerCase();
+              const hay = vaultSearchCaseSensitive ? note.title : note.title.toLowerCase();
+              if (!hay.includes(needle)) return;
+            }
+            if (parsed.pathFilter) {
+              const needle = vaultSearchCaseSensitive ? parsed.pathFilter : parsed.pathFilter.toLowerCase();
+              const hay = vaultSearchCaseSensitive ? note.path : note.path.toLowerCase();
+              if (!hay.includes(needle)) return;
+            }
+            if (parsed.tagFilter) {
+              const needle = parsed.tagFilter.replace(/^#/, "").toLowerCase();
+              const metaTags = useStore.getState().noteMeta.get(note.id)?.tags ?? [];
+              const hasTag = note.tags.some((t) => t.toLowerCase() === needle) || metaTags.some((t) => t.toLowerCase() === needle);
+              if (!hasTag) return;
+            }
             rrfScores.set(hit.path, (rrfScores.get(hit.path) ?? 0) + 1 / (60 + idx + 1));
             if (!keywordRank.has(hit.path)) {
-              const note = noteMap.get(hit.path);
-              if (note) {
-                matches.push({
-                  note,
-                  lineNumber: 1,
-                  lineText: `[Semantic match · ${Math.round((hit.score ?? 0) * 100)}%] ${note.title}`,
-                  matchStart: 0,
-                  matchEnd: 0,
-                });
-              }
+              matches.push({
+                note,
+                lineNumber: 1,
+                lineText: `[Semantic match · ${Math.round((hit.score ?? 0) * 100)}%] ${note.title}`,
+                matchStart: 0,
+                matchEnd: 0,
+              });
             }
           });
           matches.sort((a, b) => (rrfScores.get(b.note.path) ?? 0) - (rrfScores.get(a.note.path) ?? 0));
@@ -315,28 +334,35 @@ export default function VaultSearch({ onClose }: { onClose: () => void }) {
     return map;
   }, [results]);
 
-  // Sort grouped entries
+  // Sort grouped entries — preserve RRF fused order when hybridMode is active
+  // and the user has the default "matches" relevance sort selected.
   const sortedGroups = useMemo(() => {
     const entries = [...grouped.entries()];
     switch (vaultSearchSortBy) {
       case "alpha": return entries.sort((a, b) => a[1][0].note.title.localeCompare(b[1][0].note.title));
-      case "matches": return entries.sort((a, b) => b[1].length - a[1].length);
+      case "matches": return hybridMode ? entries : entries.sort((a, b) => b[1].length - a[1].length);
       case "modified": return entries.sort((a, b) => b[1][0].note.updatedAt - a[1][0].note.updatedAt);
       case "created": return entries.sort((a, b) => b[1][0].note.createdAt - a[1][0].note.createdAt);
       default: return entries;
     }
-  }, [grouped, vaultSearchSortBy]);
+  }, [grouped, vaultSearchSortBy, hybridMode]);
 
-  // Precompute flat start offset per group once (eliminates O(G^2 * M) work in render)
-  const groupStartOffsets = useMemo(() => {
+  // Precompute flat start offset per visible group and flat match array matching
+  // the exact rendered buttons (respecting 20-group cap, collapsed state, and condensed view).
+  const { groupStartOffsets, flatMatches } = useMemo(() => {
     const offsets = new Map<string, number>();
-    let acc = 0;
-    for (const [id, groupMatches] of sortedGroups) {
-      offsets.set(id, acc);
-      acc += groupMatches.length;
+    const flat: SearchMatch[] = [];
+    for (const [id, groupMatches] of sortedGroups.slice(0, 20)) {
+      if (vaultSearchCollapsed) {
+        offsets.set(id, flat.length);
+        flat.push(groupMatches[0]);
+      } else if (expandedNotes.has(id)) {
+        offsets.set(id, flat.length);
+        for (const m of groupMatches) flat.push(m);
+      }
     }
-    return offsets;
-  }, [sortedGroups]);
+    return { groupStartOffsets: offsets, flatMatches: flat };
+  }, [sortedGroups, vaultSearchCollapsed, expandedNotes]);
 
   // Reset selection & expansion on new results
   useEffect(() => {
@@ -360,17 +386,17 @@ export default function VaultSearch({ onClose }: { onClose: () => void }) {
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      if (results.length === 0) return;
-      setSelectedIndex(prev => Math.min(prev + 1, results.length - 1));
+      if (flatMatches.length === 0) return;
+      setSelectedIndex(prev => Math.min(prev + 1, flatMatches.length - 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      if (results.length === 0) return;
+      if (flatMatches.length === 0) return;
       setSelectedIndex(prev => Math.max(prev - 1, 0));
-    } else if (e.key === "Enter" && selectedIndex >= 0 && selectedIndex < results.length) {
-      const match = results[selectedIndex];
+    } else if (e.key === "Enter" && selectedIndex >= 0 && selectedIndex < flatMatches.length) {
+      const match = flatMatches[selectedIndex];
       handleMatchClick(match.note.id, match.lineNumber);
     }
-  }, [results, selectedIndex, handleMatchClick]);
+  }, [flatMatches, selectedIndex, handleMatchClick]);
 
   useEffect(() => {
     if (selectedIndex < 0 || !resultsRef.current) return;
@@ -509,7 +535,10 @@ export default function VaultSearch({ onClose }: { onClose: () => void }) {
             <div key={noteId}>
               <button
                 data-match={vaultSearchCollapsed ? "" : undefined}
-                style={noteHeaderStyle}
+                style={{
+                  ...noteHeaderStyle,
+                  background: vaultSearchCollapsed && groupStartOffsets.get(noteId) === selectedIndex ? "var(--overlay)" : noteHeaderStyle.background,
+                }}
                 onClick={() => vaultSearchCollapsed ? handleMatchClick(noteId) : toggleExpand(noteId)}
               >
                 {!vaultSearchCollapsed && (expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />)}

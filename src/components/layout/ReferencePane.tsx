@@ -12,12 +12,13 @@ import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import GrimoireEditor from "@/components/editor/GrimoireEditor";
 import { commitLiveEditorContent } from "@/lib/liveContent";
-import { isImageFile } from "@/lib/fileTypes";
+import { isImageFile, isHtmlFile } from "@/lib/fileTypes";
 
 const ExcalidrawView = React.lazy(() => import("@/components/editor/ExcalidrawView"));
 const CanvasView = React.lazy(() => import("@/components/editor/CanvasView"));
 const PdfViewer = React.lazy(() => import("@/components/editor/PdfViewer"));
 const ImageViewer = React.lazy(() => import("@/components/editor/ImageViewer"));
+const HtmlViewer = React.lazy(() => import("@/components/editor/HtmlViewer"));
 
 interface ReferencePaneProps {
   noteId: string;
@@ -28,9 +29,10 @@ interface ReferencePaneProps {
 }
 
 export default function ReferencePane({ noteId, content, contentReady, editorKey, onChange }: ReferencePaneProps) {
-  const { notes, setSplitNoteId } = useStore(useShallow((s) => ({
+  const { notes, setSplitNoteId, activeId } = useStore(useShallow((s) => ({
     notes: s.notes,
     setSplitNoteId: s.setSplitNoteId,
+    activeId: s.activeTabId ?? s.activeNoteId,
   })));
 
   const note = notes.find((n) => n.id === noteId);
@@ -41,6 +43,7 @@ export default function ReferencePane({ noteId, content, contentReady, editorKey
   const isCanvas = lowerPath.endsWith(".canvas");
   const isPdf = lowerPath.endsWith(".pdf");
   const isImage = isImageFile(note.path);
+  const isHtml = isHtmlFile(note.path);
 
   return (
     <div style={styles.pane}>
@@ -52,7 +55,7 @@ export default function ReferencePane({ noteId, content, contentReady, editorKey
           type="button"
           style={styles.closeBtn}
           onClick={() => {
-            if (!isExcalidraw && !isCanvas && !isPdf && !isImage) {
+            if (!isExcalidraw && !isCanvas && !isPdf && !isImage && !isHtml) {
               commitLiveEditorContent(noteId);
             }
             setSplitNoteId(null);
@@ -78,6 +81,14 @@ export default function ReferencePane({ noteId, content, contentReady, editorKey
         ) : isImage ? (
           <React.Suspense fallback={<div style={styles.loading}>Loading image…</div>}>
             <ImageViewer key={noteId} noteId={noteId} />
+          </React.Suspense>
+        ) : isHtml ? (
+          <React.Suspense fallback={<div style={styles.loading}>Loading HTML visual…</div>}>
+            <HtmlViewer
+              key={`${noteId}:${activeId === noteId ? "ro" : "rw"}`}
+              noteId={noteId}
+              readOnlyOverride={activeId === noteId}
+            />
           </React.Suspense>
         ) : contentReady ? (
           <GrimoireEditor key={editorKey} noteId={noteId} content={content} onChange={onChange} />

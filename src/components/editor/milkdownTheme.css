@@ -204,14 +204,28 @@
   margin-left: -18px;
   padding-left: 4px;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 8px;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+
+.grimoire-prose li[data-checked] > p {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.grimoire-prose li[data-checked] > ul,
+.grimoire-prose li[data-checked] > ol {
+  flex-basis: 100%;
+  width: 100%;
+  margin-top: 2px;
 }
 
 .grimoire-prose li[data-checked] input[type="checkbox"] {
   margin-top: 4px;
   flex-shrink: 0;
-  accent-color: var(--mauve);
+  accent-color: var(--accent, var(--mauve));
   cursor: pointer;
 }
 
@@ -222,6 +236,10 @@
 }
 
 /* ─── Horizontal rule ────────────────────────────────────────────────────── */
+
+.grimoire-prose img[data-src-resolved] {
+  display: none !important;
+}
 
 .grimoire-prose hr {
   border: none;

@@ -15,6 +15,7 @@ import { linkifyMentions } from "@/lib/unlinkedMentions";
 import { writeNote } from "@/lib/vault";
 import { extractNoteMeta } from "@/lib/noteMeta";
 import { useSettledNoteContent, useNoteMeta, getLiveNoteContent, applyNoteContentChange } from "@/lib/liveContent";
+import { toggleNoteTask, collectCarryForwardTasks } from "@/lib/taskToggle";
 
 // ─── Tab registry ─────────────────────────────────────────────────────────────
 
@@ -69,11 +70,25 @@ function OutlinePanel({ activeNote }: { activeNote: Note }) {
 
   const headings = useMemo(() => {
     const out: { level: number; text: string; index: number; hasChildren: boolean }[] = [];
-    const lines = rawContent.split("\n");
+    const body = rawContent.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+    const lines = body.split("\n");
     let idx = 0;
     let inCodeBlock = false;
+    let fenceChar = "";
+    let fenceLen = 0;
     for (const line of lines) {
-      if (line.trim().startsWith("```")) { inCodeBlock = !inCodeBlock; continue; }
+      const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        if (!inCodeBlock) {
+          inCodeBlock = true;
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+        } else if (marker[0] === fenceChar && marker.length >= fenceLen && line.trim().slice(marker.length).trim() === "") {
+          inCodeBlock = false;
+        }
+        continue;
+      }
       if (inCodeBlock) continue;
       const m = line.match(/^(#{1,6})\s+(.+)/);
       if (m) {
@@ -569,6 +584,10 @@ function AILinksPanel({ activeNote }: { activeNote: Note }) {
     setKwMatches(found);
   }, [activeNote.id, activeNote.content, notes]);
 
+  useEffect(() => {
+    setAiSuggestions([]);
+  }, [activeNote.id]);
+
   async function askAI() {
     setLoading(true);
     setAiSuggestions([]);
@@ -880,7 +899,7 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
   // as clickable source chips. Falls back to current-note context on any error.
   const noteSystemPrompt = useCallback(() => {
     const noteContent = getNoteContent(activeNote.id);
-    return "You are a helpful assistant. The user is working on a note titled \"" + activeNote.title + "\".\n\nNote content:\n" + (noteContent || activeNote.content || "").slice(0, 1000);
+    return "You are a helpful assistant. The user is working on a note titled \"" + activeNote.title + "\".\n\nNote content:\n" + (noteContent || activeNote.content || "").slice(0, 12000);
   }, [getNoteContent, activeNote]);
 
   const buildContext = useCallback(async (query: string, useVault: boolean): Promise<{ system: string; sources: Note[] }> => {
@@ -1208,22 +1227,24 @@ function CalendarPanel({ activeNote }: { activeNote: Note | null }) {
     cells.push(view.year + "-" + String(view.month + 1).padStart(2, "0") + "-" + String(d).padStart(2, "0"));
   }
 
-  function navigateDay(dateStr: string) {
+  async function navigateDay(dateStr: string) {
     const existing = notes.find(n => n.path === "daily/" + dateStr + ".md" || n.id === "daily/" + dateStr + ".md");
     if (existing) {
       openNoteRespectingSetting(existing.id);
     } else {
-      // Create daily note if it doesn't exist (same as daily note command)
       const id = "daily/" + dateStr + ".md";
       const title = dateStr;
-      const content = `# ${dateStr}\n\n`;
+      const vp = useStore.getState().vaultPath;
+      const carryTasks = vp ? await collectCarryForwardTasks(vp, dateStr) : [];
+      const carrySection = carryTasks.length > 0
+        ? `## Carried Forward\n\n${carryTasks.join("\n")}\n\n`
+        : "";
+      const content = `# ${dateStr}\n\n${carrySection}## Journal\n\n## Tasks\n\n- [ ] \n\n## Notes\n\n`;
       const now = Date.now();
       const newNote: Note = { id, title, content, path: id, wordCount: 0, createdAt: now, updatedAt: now, tags: ["daily"] };
-      const vp = useStore.getState().vaultPath;
       if (vp) {
-        import("@/lib/vault").then(({ writeNote }) =>
-          writeNote(vp, id, content).catch(console.error)
-        );
+        await writeNote(vp, id, content).catch(console.error);
+        if (useStore.getState().vaultPath !== vp) return;
       }
       useStore.getState().addNote(newNote);
       openNoteRespectingSetting(id);
@@ -1273,10 +1294,10 @@ function CalendarPanel({ activeNote }: { activeNote: Note | null }) {
                 cursor: "pointer",
                 display: "flex", alignItems: "center", justifyContent: "center",
                 color: isToday ? "var(--bg)" : has ? "var(--text)" : "var(--subtle)",
-                background: isToday ? "var(--mauve)" : isActive ? "var(--overlay)" : has ? "rgba(166,227,161,0.18)" : "transparent",
+                background: isToday ? "var(--accent)" : isActive ? "var(--overlay)" : has ? "rgba(166,227,161,0.18)" : "transparent",
                 outline: isActive && !isToday ? "1px solid var(--overlay)" : "none",
               }}
-              onClick={() => navigateDay(dateStr)}
+              onClick={() => void navigateDay(dateStr)}
             >
               {day}
             </button>
@@ -1290,7 +1311,7 @@ function CalendarPanel({ activeNote }: { activeNote: Note | null }) {
           has note
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--mauve)", display: "inline-block" }} />
+          <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--accent)", display: "inline-block" }} />
           today
         </div>
       </div>
@@ -1301,30 +1322,35 @@ function CalendarPanel({ activeNote }: { activeNote: Note | null }) {
 // ─── Tasks panel ─────────────────────────────────────────────────────────────
 
 function TasksPanel({ activeNote }: { activeNote: Note | null }) {
-  const { notes, openNoteRespectingSetting, tasksAutoFollow, setTasksAutoFollow } = useStore(useShallow((s) => ({
+  const { notes, noteContent, navigateToNote, tasksAutoFollow, setTasksAutoFollow, readOnlyNoteIds } = useStore(useShallow((s) => ({
     notes: s.notes,
-    openNoteRespectingSetting: s.openNoteRespectingSetting,
+    noteContent: s.noteContent,
+    navigateToNote: s.navigateToNote,
     tasksAutoFollow: s.tasksAutoFollow,
     setTasksAutoFollow: s.setTasksAutoFollow,
+    readOnlyNoteIds: s.readOnlyNoteIds,
   })));
   const [filter, setFilter] = useState<"all" | "incomplete" | "complete">("incomplete");
 
   const noteMeta = useNoteMeta();
   const allTasks = useMemo(() => {
-    const tasks: { text: string; done: boolean; noteId: string; noteTitle: string }[] = [];
+    const tasks: { text: string; done: boolean; line: number; noteId: string; noteTitle: string }[] = [];
     const sourceNotes = tasksAutoFollow && activeNote ? notes.filter(n => n.id === activeNote.id) : notes;
     for (const note of sourceNotes) {
-      // Active note: its live text. Every other note: vault-scan metadata —
-      // notes[].content is "" for lazily loaded notes (P1-1).
-      const noteTasks = activeNote && note.id === activeNote.id
-        ? extractNoteMeta(activeNote.content).tasks
+      // Prefer live content for the active note and any loaded open tabs;
+      // fall back to vault-scan noteMeta for unloaded notes.
+      const liveText = activeNote && note.id === activeNote.id
+        ? activeNote.content
+        : noteContent.get(note.id);
+      const noteTasks = liveText !== undefined
+        ? extractNoteMeta(liveText).tasks
         : noteMeta.get(note.id)?.tasks ?? [];
       for (const t of noteTasks) {
-        tasks.push({ done: t.done, text: t.text, noteId: note.id, noteTitle: note.title });
+        tasks.push({ done: t.done, text: t.text, line: t.line, noteId: note.id, noteTitle: note.title });
       }
     }
     return tasks;
-  }, [notes, noteMeta, tasksAutoFollow, activeNote]);
+  }, [notes, noteContent, noteMeta, tasksAutoFollow, activeNote]);
 
   const { incomplete, complete } = useMemo(() => {
     let inc = 0, comp = 0;
@@ -1353,7 +1379,7 @@ function TasksPanel({ activeNote }: { activeNote: Note | null }) {
         </div>
         <button
           title="Follow current note"
-          style={{ ...shared.chip, border: "none", padding: "4px", background: tasksAutoFollow ? "var(--mauve)" : "var(--overlay)", color: tasksAutoFollow ? "var(--bg)" : "var(--muted)" }}
+          style={{ ...shared.chip, border: "none", padding: "4px", background: tasksAutoFollow ? "var(--accent)" : "var(--overlay)", color: tasksAutoFollow ? "var(--bg)" : "var(--muted)" }}
           onClick={() => setTasksAutoFollow(!tasksAutoFollow)}
         >
           <Navigation size={10} style={{ marginRight: 4 }} />
@@ -1367,28 +1393,66 @@ function TasksPanel({ activeNote }: { activeNote: Note | null }) {
             {filter === "incomplete" ? "No incomplete tasks!" : "No tasks found."}
           </p>
         ) : (
-          filtered.map((task, i) => (
-            <button key={i} style={{ display: "flex", alignItems: "flex-start", gap: 8, width: "100%",
-              padding: "7px 10px", textAlign: "left", cursor: "pointer",
-              borderBottom: "1px solid var(--overlay)",
-              background: task.noteId === activeNote?.id ? "var(--surface)" : "transparent" }}
-              onClick={() => openNoteRespectingSetting(task.noteId)}>
-              <span style={{ color: task.done ? "var(--green)" : "var(--overlay)", fontSize: 13, flexShrink: 0, marginTop: 1 }}>
-                {task.done ? "✓" : "○"}
-              </span>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12, color: task.done ? "var(--muted)" : "var(--text)",
-                  textDecoration: task.done ? "line-through" : "none",
-                  overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {task.text}
-                </div>
-                <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2,
-                  overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {task.noteTitle}
-                </div>
+          filtered.map((task, i) => {
+            const locked = readOnlyNoteIds.includes(task.noteId);
+            return (
+              <div
+                key={`${task.noteId}:${task.line}:${i}`}
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: 6,
+                  width: "100%",
+                  padding: "6px 10px",
+                  borderBottom: "1px solid var(--overlay)",
+                  background: task.noteId === activeNote?.id ? "var(--surface)" : "transparent",
+                }}
+              >
+                <button
+                  type="button"
+                  disabled={locked}
+                  title={locked ? "Note is read-only" : task.done ? "Mark incomplete" : "Mark complete"}
+                  aria-label={task.done ? `Mark "${task.text}" incomplete` : `Mark "${task.text}" complete`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void toggleNoteTask(task.noteId, {
+                      line: task.line + 1,
+                      expectedText: task.text,
+                      expectedDone: task.done,
+                    });
+                  }}
+                  style={{
+                    color: task.done ? "var(--green)" : "var(--muted)",
+                    fontSize: 14,
+                    lineHeight: 1,
+                    flexShrink: 0,
+                    marginTop: 1,
+                    padding: "1px 3px",
+                    borderRadius: 3,
+                    cursor: locked ? "default" : "pointer",
+                    opacity: locked ? 0.5 : 1,
+                  }}
+                >
+                  {task.done ? "✓" : "○"}
+                </button>
+                <button
+                  type="button"
+                  style={{ minWidth: 0, flex: 1, textAlign: "left", cursor: "pointer" }}
+                  onClick={() => navigateToNote(task.noteId, task.line + 1)}
+                >
+                  <div style={{ fontSize: 12, color: task.done ? "var(--muted)" : "var(--text)",
+                    textDecoration: task.done ? "line-through" : "none",
+                    overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {task.text}
+                  </div>
+                  <div style={{ fontSize: 10, color: "var(--muted)", marginTop: 2,
+                    overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {task.noteTitle}
+                  </div>
+                </button>
               </div>
-            </button>
-          ))
+            );
+          })
         )}
       </div>
     </div>

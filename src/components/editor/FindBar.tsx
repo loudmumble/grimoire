@@ -27,6 +27,7 @@ export interface TextMap {
 export function buildTextMap(doc: PmNode): TextMap {
   let text = "";
   const mapping: number[] = [];
+  let seenBlock = false;
   doc.descendants((node, pos) => {
     if (node.isText) {
       const t = node.text || "";
@@ -34,9 +35,12 @@ export function buildTextMap(doc: PmNode): TextMap {
         text += t[i];
         mapping.push(pos + i);
       }
-    } else if (node.isBlock) {
-      text += "\n";
-      mapping.push(pos + 1);
+    } else if (node.isTextblock) {
+      if (seenBlock) {
+        text += "\n";
+        mapping.push(pos + 1);
+      }
+      seenBlock = true;
     }
     return true;
   });

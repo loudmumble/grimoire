@@ -209,10 +209,15 @@ function buildWorkerBootstrap(pluginBlobUrl: string, allowNetwork: boolean): str
       },
     };
 
+    let resolveAdmitted = null;
+    const admittedPromise = new Promise((res) => { resolveAdmitted = res; });
+
     self.onmessage = async (ev) => {
       const msg = ev.data;
       if (!msg || typeof msg !== "object") return;
-      if (msg.type === "rpc-result") {
+      if (msg.type === "init-admitted") {
+        if (resolveAdmitted) { resolveAdmitted(); resolveAdmitted = null; }
+      } else if (msg.type === "rpc-result") {
         const p = pending.get(msg.reqId);
         if (!p) return;
         pending.delete(msg.reqId);
@@ -234,11 +239,14 @@ function buildWorkerBootstrap(pluginBlobUrl: string, allowNetwork: boolean): str
           self.postMessage({ type: "init-error", error: "Plugin must export default { id, name, version, onLoad }" });
           return;
         }
+        const resolvedId = String(plugin.id || "unnamed-plugin");
+        self.postMessage({ type: "init-meta", id: resolvedId });
+        await admittedPromise;
         await plugin.onLoad(api);
         self.postMessage({
           type: "init-ok",
           meta: {
-            id: String(plugin.id || "unnamed-plugin"),
+            id: resolvedId,
             name: String(plugin.name || plugin.id || "Unnamed Plugin"),
             version: String(plugin.version || "0.0.0"),
             settingsSchema: Array.isArray(plugin.settingsSchema) ? plugin.settingsSchema : undefined,
@@ -259,6 +267,7 @@ export function loadSandboxedPlugin(
   source: string,
   permissions: PluginPermission[],
   apiFactory: (pluginId: string) => PluginAPI,
+  authorizePluginId?: (pluginId: string) => boolean,
 ): Promise<SandboxedPluginHandle> {
   return new Promise((resolve, reject) => {
     if (typeof Worker === "undefined") {
@@ -275,8 +284,8 @@ export function loadSandboxedPlugin(
     const workerUrl = URL.createObjectURL(workerBlob);
 
     const worker = new Worker(workerUrl, { type: "module" });
-    const fallbackId = `vault:${filename.replace(/\.js$/i, "")}`;
-    let api: PluginAPI = apiFactory(fallbackId);
+    let boundId: string | null = null;
+    let api: PluginAPI | null = null;
     let settled = false;
 
     const cleanupUrls = () => {
@@ -284,41 +293,72 @@ export function loadSandboxedPlugin(
       URL.revokeObjectURL(pluginBlobUrl);
     };
 
-    const timeout = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        worker.terminate();
-        cleanupUrls();
-        reject(new Error(`Plugin "${filename}" timed out during sandboxed initialization`));
-      }
-    }, 10_000);
-
-    worker.onerror = (ev) => {
+    const rejectAndTerminate = (err: Error) => {
       if (!settled) {
         settled = true;
         clearTimeout(timeout);
         worker.terminate();
         cleanupUrls();
-        reject(new Error(ev.message || `Worker error in plugin "${filename}"`));
+        reject(err);
+      } else {
+        worker.terminate();
+        cleanupUrls();
+      }
+    };
+
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        rejectAndTerminate(new Error(`Plugin "${filename}" timed out during sandboxed initialization`));
+      }
+    }, 10_000);
+
+    worker.onerror = (ev) => {
+      if (!settled) {
+        rejectAndTerminate(new Error(ev.message || `Worker error in plugin "${filename}"`));
       }
     };
 
     worker.onmessage = async (ev: MessageEvent) => {
       const msg = ev.data as
+        | { type: "init-meta"; id: string }
         | { type: "init-ok"; meta: { id: string; name: string; version: string; settingsSchema?: unknown } }
         | { type: "init-error"; error: string }
         | { type: "rpc"; reqId: number; method: string; args?: unknown[] };
 
       if (!msg || typeof msg !== "object") return;
 
+      if (msg.type === "init-meta") {
+        // Accept init-meta at most once before settlement; never allow identity rebinding.
+        if (settled || boundId !== null) {
+          rejectAndTerminate(new Error(`Plugin "${filename}" attempted to rebind its identity`));
+          return;
+        }
+        const candidateId = typeof msg.id === "string" ? msg.id.trim() : "";
+        if (!candidateId) {
+          rejectAndTerminate(new Error(`Plugin "${filename}" declared an empty id`));
+          return;
+        }
+        if (authorizePluginId && !authorizePluginId(candidateId)) {
+          rejectAndTerminate(new Error(`Plugin "${candidateId}" is disabled or already loaded`));
+          return;
+        }
+        boundId = candidateId;
+        api = apiFactory(boundId);
+        worker.postMessage({ type: "init-admitted" });
+        return;
+      }
+
       if (msg.type === "init-ok") {
         if (!settled) {
+          if (!boundId || !api || msg.meta?.id !== boundId) {
+            rejectAndTerminate(new Error(`Plugin "${filename}" init-ok identity mismatch`));
+            return;
+          }
           settled = true;
           clearTimeout(timeout);
-          api = apiFactory(msg.meta.id);
           const schema = sanitizeSettingsSchema(msg.meta.settingsSchema);
           resolve({
-            id: msg.meta.id,
+            id: boundId,
             name: msg.meta.name,
             version: msg.meta.version,
             permissions,
@@ -334,16 +374,16 @@ export function loadSandboxedPlugin(
 
       if (msg.type === "init-error") {
         if (!settled) {
-          settled = true;
-          clearTimeout(timeout);
-          worker.terminate();
-          cleanupUrls();
-          reject(new Error(msg.error));
+          rejectAndTerminate(new Error(msg.error));
         }
         return;
       }
 
       if (msg.type === "rpc") {
+        if (!api || !boundId) {
+          worker.postMessage({ type: "rpc-result", reqId: msg.reqId, error: "Plugin not admitted" });
+          return;
+        }
         const required = METHOD_PERMISSION[msg.method];
         if (!required) {
           worker.postMessage({ type: "rpc-result", reqId: msg.reqId, error: `Unknown RPC method: ${msg.method}` });

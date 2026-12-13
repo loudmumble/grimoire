@@ -40,6 +40,7 @@ export interface AudioInboxDeps {
   readBinary: (vault: string, relPath: string) => Promise<{ base64: string; name: string }>;
   readManifest: (vault: string) => Promise<Record<string, string>>;
   writeManifest: (vault: string, manifest: Record<string, string>) => Promise<void>;
+  readNote?: (vault: string, relPath: string) => Promise<string | undefined>;
   writeNote: (vault: string, relPath: string, content: string) => Promise<void>;
   transcribe: (cfg: AIRoleConfig, base64: string, filename: string) => Promise<string>;
   summarizeText: (cfg: AIRoleConfig, transcript: string, title: string) => Promise<string>;
@@ -94,6 +95,13 @@ export function createDefaultAudioInboxDeps(): AudioInboxDeps {
         path: MANIFEST_PATH,
         content: JSON.stringify(manifest, null, 2),
       });
+    },
+    readNote: async (vault, relPath) => {
+      try {
+        return await invoke<string>("read_file", { vault, path: relPath });
+      } catch {
+        return undefined;
+      }
     },
     writeNote: async (vault, relPath, content) => {
       await invoke("write_file", { vault, path: relPath, content });
@@ -157,16 +165,24 @@ export async function processAudioInbox(
         }
       }
 
-      const { relativePath, markdown } = formatIngestedNote({
-        source: "audio-inbox",
+      const ingestInput = {
+        source: "audio-inbox" as const,
         externalId: `audio:${file.path}`,
         title: stem,
         folder: targetFolder,
+        createdAt: new Date().toISOString(),
         tags: ["audio", "transcript"],
         audioEmbedPath: file.path,
         summary: summary || undefined,
         transcript,
-      });
+      };
+      const preview = formatIngestedNote(ingestInput);
+      const existingContent = deps.readNote
+        ? await deps.readNote(config.vaultPath, preview.relativePath).catch(() => undefined)
+        : undefined;
+      const { relativePath, markdown } = existingContent
+        ? formatIngestedNote(ingestInput, existingContent)
+        : preview;
 
       await deps.writeNote(config.vaultPath, relativePath, markdown);
       manifest[file.path] = fingerprint;

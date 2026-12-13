@@ -27,22 +27,22 @@ function statusToColumn(status: string | null | undefined): KanbanColumn {
 }
 
 function getFrontmatterStatus(content: string): KanbanColumn {
-  const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!m) return "inbox";
-  const statusLine = m[1].match(/^status:\s*(.+)$/m);
+  const statusLine = m[1].match(/^status:[ \t]*(.*)$/m);
   return statusToColumn(statusLine?.[1]);
 }
 
 function updateNoteStatus(content: string, newStatus: string): string {
-  const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/);
   if (fmMatch) {
     const fm = fmMatch[1];
     const nl = content.includes("\r\n") ? "\r\n" : "\n";
-    if (/^status:\s*.+$/m.test(fm)) {
-      const newFm = fm.replace(/^status:\s*.+$/m, `status: ${newStatus}`);
-      return content.replace(fmMatch[0], `---${nl}${newFm}${nl}---`);
+    if (/^status:[ \t]*.*$/m.test(fm)) {
+      const newFm = fm.replace(/^status:[ \t]*.*$/m, () => `status: ${newStatus}`);
+      return content.replace(fmMatch[0], () => `---${nl}${newFm}${nl}---`);
     }
-    return content.replace(fmMatch[0], `---${nl}${fm}${nl}status: ${newStatus}${nl}---`);
+    return content.replace(fmMatch[0], () => `---${nl}${fm}${nl}status: ${newStatus}${nl}---`);
   }
   return `---\nstatus: ${newStatus}\n---\n\n${content}`;
 }

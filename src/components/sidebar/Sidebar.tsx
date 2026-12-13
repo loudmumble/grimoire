@@ -13,7 +13,8 @@ import {
 import { useStore, Note } from "@/store";
 import { computeNoteHealth, HEALTH_COLORS, HEALTH_LABELS } from "@/lib/noteHealth";
 import { useShallow } from "zustand/react/shallow";
-import { deleteNoteFile, renameNoteFile, createFolder, writeNote, loadVault, titleToFilename } from "@/lib/vault";
+import { deleteNoteFile, renameNoteFile, createFolder, writeNote, loadVault } from "@/lib/vault";
+import { buildRenamedPath } from "@/lib/fileTypes";
 import { sortNotes, type SortOrder } from "@/lib/sort";
 import { getLiveNoteContent, renameNoteAndLinks } from "@/lib/liveContent";
 import { parseFrontmatterProps, serialiseFrontmatterProps } from "@/lib/frontmatter";
@@ -1116,9 +1117,14 @@ function VirtualNoteList({ notes, renderNote }: { notes: Note[]; renderNote: (no
     return () => ro.disconnect();
   }, []);
 
-  // For small lists, skip virtualization entirely
+  // For small lists, skip virtualization but still provide a scroll container
+  // so vaults with 18–50 notes are not clipped by the parent overflow:hidden.
   if (notes.length <= 50) {
-    return <>{notes.map(renderNote)}</>;
+    return (
+      <div style={{ height: "100%", overflowY: "auto", overflowX: "clip" }}>
+        {notes.map(renderNote)}
+      </div>
+    );
   }
 
   const totalHeight = notes.length * ITEM_HEIGHT;
@@ -1224,7 +1230,7 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
     sidebarWidth, vaultName, searchQuery, setSearchQuery,
     unsavedNoteIds,
     starredNoteIds, toggleStar,
-    vaultPath, deleteNote, renameNote, addNote,
+    vaultPath, deleteNote, addNote,
     bulkDeleteNotes, bulkAddTag, bulkMoveNotes,
     openNoteRespectingSetting, openTab, activeTabId,
     openInNewWindowByDefault,
@@ -1462,7 +1468,7 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
   const newFolderInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const isTagSearch = debouncedSearch.trim().startsWith("#");
-  const noteMeta = useStore((s) => (isTagSearch ? s.noteMeta : EMPTY_NOTE_META));
+  const noteMeta = useStore((s) => (view === "tags" || isTagSearch ? s.noteMeta : EMPTY_NOTE_META));
 
   useEffect(() => {
     const handleFocusSearch = () => {
@@ -1477,14 +1483,18 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
 
   const prevHiddenFolders = useRef(showHiddenFolders);
   const prevHiddenFiles = useRef(showHiddenFiles);
+  const reloadSeq = useRef(0);
 
   useEffect(() => {
     if (prevHiddenFolders.current !== showHiddenFolders || prevHiddenFiles.current !== showHiddenFiles) {
       prevHiddenFolders.current = showHiddenFolders;
       prevHiddenFiles.current = showHiddenFiles;
       if (vaultPath) {
-        loadVault(vaultPath, useStore.getState().detectAllExtensions, true, true)
+        const seq = ++reloadSeq.current;
+        const capturedVp = vaultPath;
+        loadVault(capturedVp, useStore.getState().detectAllExtensions, showHiddenFolders, showHiddenFiles)
           .then(({ notes: loaded, folders }) => {
+            if (seq !== reloadSeq.current || useStore.getState().vaultPath !== capturedVp) return;
             useStore.getState().setNotes(loaded);
             useStore.getState().setFolders(folders);
           })
@@ -1494,8 +1504,14 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
   }, [showHiddenFolders, showHiddenFiles, vaultPath]);
 
   const visibleNotes = useMemo(() =>
-    showHiddenFiles ? notes : notes.filter((n) => !n.path.split("/").pop()!.startsWith(".")),
-    [notes, showHiddenFiles]
+    notes.filter((n) => {
+      const parts = n.path.split("/");
+      const filename = parts[parts.length - 1] ?? "";
+      if (!showHiddenFiles && filename.startsWith(".")) return false;
+      if (!showHiddenFolders && parts.slice(0, -1).some((seg) => seg.startsWith("."))) return false;
+      return true;
+    }),
+    [notes, showHiddenFiles, showHiddenFolders]
   );
   const visibleFolders = useMemo(() =>
     showHiddenFolders ? folders : folders.filter((f) => !f.split("/").some((s) => s.startsWith("."))),
@@ -1532,18 +1548,20 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
   }, [visibleNotes, starredNoteIds, sortOrder]);
   const { allTags, tagCounts } = useMemo(() => {
     if (view !== "tags") return { allTags: [] as string[], tagCounts: new Map<string, number>() };
-    const metaMap = useStore.getState().noteMeta;
     const counts = new Map<string, number>();
     for (const n of visibleNotes) {
       const seen = new Set<string>();
       for (const t of n.tags) seen.add(t);
-      const mt = metaMap.get(n.id)?.tags;
+      const mt = noteMeta.get(n.id)?.tags;
       if (mt) for (const t of mt) seen.add(t);
       for (const t of seen) counts.set(t, (counts.get(t) ?? 0) + 1);
     }
     return { allTags: [...counts.keys()].sort(), tagCounts: counts };
-  }, [view, visibleNotes]);
-  const tree = useMemo(() => buildTree(debouncedSearch ? filtered : visibleNotes, visibleFolders, sortOrder), [debouncedSearch, filtered, visibleNotes, visibleFolders, sortOrder]);
+  }, [view, visibleNotes, noteMeta]);
+  const tree = useMemo(
+    () => buildTree(debouncedSearch ? filtered : visibleNotes, debouncedSearch ? [] : visibleFolders, sortOrder),
+    [debouncedSearch, filtered, visibleNotes, visibleFolders, sortOrder]
+  );
 
   // Unique folder paths (non-root)
   const allFolders = visibleFolders;
@@ -1574,13 +1592,12 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
 
   async function handleRename(note: Note, newTitle: string) {
     if (!vaultPath) return;
-    const folder = note.path.includes("/")
-      ? note.path.split("/").slice(0, -1).join("/") + "/"
-      : "";
-    const newFilename = titleToFilename(newTitle);
-    const newPath = folder + newFilename;
-    const collision = newPath !== note.path && notes.some((n) => n.path === newPath);
-    if (collision) return;
+    const newPath = buildRenamedPath(note.path, newTitle);
+    const collision = newPath !== note.path && notes.some((n) => n.id !== note.id && n.path.toLowerCase() === newPath.toLowerCase());
+    if (collision) {
+      await appAlert(`A file named "${newPath}" already exists.`);
+      return;
+    }
     try {
       const { failed } = await renameNoteAndLinks(vaultPath, note, newPath, newTitle);
       if (failed.length > 0) await appAlert(`Renamed, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
@@ -1595,13 +1612,17 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
     const filename = note.path.split("/").pop()!;
     const newPath = targetFolder ? `${targetFolder}/${filename}` : filename;
     if (newPath === note.path) return;
-    const collision = notes.some((n) => n.path === newPath);
-    if (collision) return;
+    const collision = notes.some((n) => n.path.toLowerCase() === newPath.toLowerCase());
+    if (collision) {
+      await appAlert(`A file named "${newPath}" already exists.`);
+      return;
+    }
     try {
-      await renameNoteFile(vaultPath, note.path, newPath);
-      renameNote(note.id, newPath, note.title, newPath);
+      const { failed } = await renameNoteAndLinks(vaultPath, note, newPath, note.title);
+      if (failed.length > 0) await appAlert(`Moved, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
     } catch (err) {
       console.error("Failed to move note:", err);
+      await appAlert(`Couldn't move "${note.title}": ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1630,33 +1651,32 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
   async function handleCreateFolder() {
     const name = newFolderName.trim().replace(/[/\\:*?"<>|]/g, "").trim();
     if (!name || !vaultPath) { setNewFolderMode(false); setNewFolderName(""); return; }
-    const id = `${name}/untitled-${Date.now()}.md`;
-    const now = Date.now();
-    const content = "# Untitled\n\n";
-    const note: Note = { id, title: "Untitled", content, path: id, tags: [], createdAt: now, updatedAt: now, wordCount: 0 };
-    await createFolder(vaultPath, name).catch(console.error);
-    await writeNote(vaultPath, id, content).catch(console.error);
-    addNote(note);
-    const currentFolders = useStore.getState().folders;
-    if (!currentFolders.includes(name)) {
-      useStore.getState().setFolders([...currentFolders, name]);
+    try {
+      await createFolder(vaultPath, name);
+      const currentFolders = useStore.getState().folders;
+      if (!currentFolders.includes(name)) {
+        useStore.getState().setFolders([...currentFolders, name]);
+      }
+      useStore.getState().ensureFoldersExpanded([name]);
+    } catch (err) {
+      console.error("Failed to create folder:", err);
+      await appAlert(`Couldn't create folder "${name}": ${err instanceof Error ? err.message : String(err)}`);
     }
-    setPendingRenameNoteId(id);
-    openNoteRespectingSetting(id);
     setNewFolderMode(false);
     setNewFolderName("");
   }
 
   async function handleMakeCopy(note: Note) {
     if (!vaultPath) return;
-    const folder = note.path.includes("/")
-      ? note.path.split("/").slice(0, -1).join("/") + "/"
-      : "";
-    const baseName = (note.title || "Untitled") + " (copy)";
-    const newFilename = titleToFilename(baseName);
-    const newPath = folder + newFilename;
-    // Avoid collision
-    if (notes.some((n) => n.path === newPath)) return;
+    const existingLower = new Set(notes.map((n) => n.path.toLowerCase()));
+    let copyIndex = 1;
+    let baseName = `${note.title || "Untitled"} (copy)`;
+    let newPath = buildRenamedPath(note.path, baseName);
+    while (existingLower.has(newPath.toLowerCase())) {
+      copyIndex++;
+      baseName = `${note.title || "Untitled"} (copy ${copyIndex})`;
+      newPath = buildRenamedPath(note.path, baseName);
+    }
     // Copy the note's REAL text (in-memory edits, else disk). notes[].content
     // is "" for notes loaded from disk, so copying it produced an empty file.
     let content: string;

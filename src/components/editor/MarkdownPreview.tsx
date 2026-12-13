@@ -18,12 +18,14 @@ import { getKatex, getLoadedKatex, onKatexLoad, getMermaid } from "@/lib/lazyRen
 import { parseWikilinkTarget, resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
 import { isHtmlFenceLanguage, createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
 import { isHtmlFile } from "@/lib/fileTypes";
+import { toggleNoteTask } from "@/lib/taskToggle";
 
 function escapeAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 interface MarkdownPreviewProps {
+  noteId?: string;
   content: string;
   onWikilinkClick: (noteId: string) => void;
 }
@@ -385,12 +387,14 @@ function buildHtml(
     },
   );
 
-  // Make task list checkboxes visually interactive (checked state)
+  // Make task list checkboxes interactive (both tight <li><input> and loose <li><p><input>)
+  let taskIdx = 0;
   html = html.replace(
-    /<li><input (?:checked(?:="")? )?disabled(?:="")? type="checkbox">/g,
-    (match) => {
+    /<li>(<p>)?<input (?:checked(?:="")? )?disabled(?:="")? type="checkbox">/g,
+    (match, pOpen?: string) => {
       const isChecked = match.includes("checked");
-      return `<li class="task-list-item${isChecked ? " checked" : ""}"><input type="checkbox"${isChecked ? " checked" : ""} disabled>`;
+      const idx = taskIdx++;
+      return `<li class="task-list-item${isChecked ? " checked" : ""}">${pOpen ?? ""}<input type="checkbox" data-task-index="${idx}"${isChecked ? " checked" : ""}>`;
     }
   );
 
@@ -414,7 +418,7 @@ function buildHtml(
   return html;
 }
 
-export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPreviewProps) {
+export default function MarkdownPreview({ noteId, content, onWikilinkClick }: MarkdownPreviewProps) {
   const { notes, vaultPath, theme, readableLineLength } = useStore(useShallow((s) => ({
     notes: s.notes,
     vaultPath: s.vaultPath,
@@ -442,17 +446,20 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
     htmlEmbedPlaceholders.current.clear();
     htmlBlockPlaceholders.current.clear();
     sourceModeBlocksRef.current.clear();
-    return segments.map((seg) =>
-      seg.type === "markdown"
-        ? buildHtml(
-            seg.content,
-            vaultPath,
-            excalidrawPlaceholders.current,
-            htmlEmbedPlaceholders.current,
-            htmlBlockPlaceholders.current,
-          )
-        : null,
-    );
+    let globalTaskIdx = 0;
+    return segments.map((seg) => {
+      if (seg.type !== "markdown") return null;
+      const html = buildHtml(
+        seg.content,
+        vaultPath,
+        excalidrawPlaceholders.current,
+        htmlEmbedPlaceholders.current,
+        htmlBlockPlaceholders.current,
+      );
+      // Re-index checkboxes sequentially across all markdown segments so query
+      // blocks never reset data-task-index to 0.
+      return html.replace(/data-task-index="\d+"/g, () => `data-task-index="${globalTaskIdx++}"`);
+    });
   // katexReady is intentionally included: triggers re-render when KaTeX loads asynchronously
   // eslint-disable-next-line react-hooks/exhaustive-deps -- katexReady triggers recompute when KaTeX loads
   }, [segments, vaultPath, katexReady]);
@@ -760,6 +767,27 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
 
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      const checkbox = (e.target as HTMLElement).closest('input[type="checkbox"][data-task-index]') as HTMLInputElement | null;
+      if (checkbox) {
+        e.stopPropagation();
+        const taskIndex = Number(checkbox.getAttribute("data-task-index"));
+        const st = useStore.getState();
+        const targetNoteId = noteId ?? st.activeTabId ?? st.activeNoteId;
+        if (!Number.isNaN(taskIndex) && targetNoteId && !st.readOnlyNoteIds.includes(targetNoteId)) {
+          const desiredChecked = checkbox.checked;
+          void toggleNoteTask(targetNoteId, { taskIndex })
+            .then((ok) => {
+              if (!ok) checkbox.checked = !desiredChecked;
+            })
+            .catch((err) => {
+              checkbox.checked = !desiredChecked;
+              console.error("Failed to toggle task:", err);
+            });
+        } else {
+          e.preventDefault();
+        }
+        return;
+      }
       const htmlOpenBtn = (e.target as HTMLElement).closest("[data-html-open]") as HTMLElement | null;
       if (htmlOpenBtn) {
         e.preventDefault();
@@ -887,7 +915,7 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
         }
       }
     },
-    [notes, onWikilinkClick]
+    [noteId, notes, onWikilinkClick]
   );
 
   return (
@@ -897,13 +925,13 @@ export default function MarkdownPreview({ content, onWikilinkClick }: MarkdownPr
       onClick={handleClick}
     >
       <div style={{
-        padding: "24px 32px",
-        maxWidth: readableLineLength ? 700 : "none",
+        padding: "24px var(--editor-padding, 32px)",
+        maxWidth: readableLineLength ? "var(--readable-max-width, 700px)" : "none",
         margin: "0 auto",
         color: "var(--text)",
         fontFamily: "var(--editor-font-family, 'Inter', system-ui, sans-serif)",
         fontSize: "var(--editor-font-size, 15px)",
-        lineHeight: 1.75,
+        lineHeight: "var(--editor-line-height, 1.75)",
       }}>
         {segments.map((seg, i) =>
           seg.type === "query" ? (

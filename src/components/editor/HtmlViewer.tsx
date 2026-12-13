@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { Code2, Columns2, Eye, RefreshCw, Save } from "lucide-react";
+import { Code2, Columns2, Eye, RefreshCw, Save, Scissors, Copy, ClipboardPaste, MousePointerClick } from "lucide-react";
+import ContextMenu from "@/components/ContextMenu";
 import { useStore } from "@/store";
 import { invoke, getBridge } from "@/lib/bridge";
 import { createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
@@ -14,35 +15,48 @@ import {
 
 interface HtmlViewerProps {
   noteId: string;
+  readOnlyOverride?: boolean;
 }
 
 type ViewMode = "preview" | "split" | "source";
 
-export default function HtmlViewer({ noteId }: HtmlViewerProps) {
+export default function HtmlViewer({ noteId, readOnlyOverride = false }: HtmlViewerProps) {
   const vaultPath = useStore((s) => s.vaultPath);
   const notes = useStore((s) => s.notes);
   const theme = useStore((s) => s.theme);
   const autoSaveEnabled = useStore((s) => s.autoSaveEnabled);
   const autoSaveInterval = useStore((s) => s.autoSaveInterval);
-  const isReadOnly = useStore((s) => s.readOnlyNoteIds.includes(noteId));
+  const isReadOnly = useStore((s) => s.readOnlyNoteIds.includes(noteId)) || readOnlyOverride;
+  const mirroredContent = useStore((s) => (readOnlyOverride ? s.noteContent.get(noteId) : undefined));
   const externalVersion = useStore((s) => s.externalVersions[noteId] ?? 0);
   const note = notes.find((n) => n.id === noteId);
   const notePath = note?.path ?? null;
 
   const isMobile = getBridge().isMobile;
-  const [mode, setMode] = useState<ViewMode>(isMobile ? "preview" : "split");
+  const [mode, setMode] = useState<ViewMode>(isMobile || readOnlyOverride ? "preview" : "split");
   const [source, setSource] = useState("");
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [hasUnsaved, setHasUnsaved] = useState(false);
 
+  useEffect(() => {
+    if (readOnlyOverride && typeof mirroredContent === "string") {
+      setSource(mirroredContent);
+      setLoadState("ready");
+    }
+  }, [readOnlyOverride, mirroredContent]);
+
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previewHostRef = useRef<HTMLDivElement>(null);
   const iframeHandleRef = useRef<SandboxedIframeHandle | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadGenRef = useRef(0);
   const latestSourceRef = useRef("");
+  const latestNoteIdRef = useRef(noteId);
+  latestNoteIdRef.current = noteId;
   const revisionRef = useRef(0);
   const savedRevisionRef = useRef(0);
 
@@ -404,10 +418,17 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
       <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
         {(mode === "source" || mode === "split") && (
           <textarea
+            ref={textareaRef}
+            data-html-source-editor="true"
             value={source}
             readOnly={isReadOnly}
             onChange={(e) => handleChange(e.target.value)}
             onKeyDown={handleKeyDown}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setCtxMenu({ x: e.clientX, y: e.clientY });
+            }}
             spellCheck={false}
             aria-label="HTML source editor"
             style={{
@@ -441,6 +462,88 @@ export default function HtmlViewer({ noteId }: HtmlViewerProps) {
           />
         )}
       </div>
+
+      {ctxMenu && (() => {
+        const ta = textareaRef.current;
+        const start = ta?.selectionStart ?? 0;
+        const end = ta?.selectionEnd ?? 0;
+        const hasSel = end > start;
+        return (
+          <ContextMenu
+            x={ctxMenu.x}
+            y={ctxMenu.y}
+            onClose={() => setCtxMenu(null)}
+            items={[
+              {
+                label: "Cut",
+                icon: <Scissors size={14} />,
+                shortcut: "Ctrl+X",
+                disabled: isReadOnly || !hasSel,
+                onClick: () => {
+                  if (!ta || isReadOnly || !hasSel) return;
+                  const capturedSource = source;
+                  const capturedNoteId = noteId;
+                  const selText = capturedSource.slice(start, end);
+                  void navigator.clipboard.writeText(selText).then(() => {
+                    if (latestNoteIdRef.current !== capturedNoteId) return;
+                    if (latestSourceRef.current !== capturedSource) return;
+                    const next = capturedSource.slice(0, start) + capturedSource.slice(end);
+                    handleChange(next);
+                    requestAnimationFrame(() => {
+                      if (textareaRef.current === ta) {
+                        ta.focus();
+                        ta.selectionStart = ta.selectionEnd = start;
+                      }
+                    });
+                  }).catch(() => { /* clipboard write failed — retain source unchanged */ });
+                },
+              },
+              {
+                label: "Copy",
+                icon: <Copy size={14} />,
+                shortcut: "Ctrl+C",
+                disabled: !hasSel,
+                onClick: () => {
+                  if (!hasSel) return;
+                  navigator.clipboard.writeText(source.slice(start, end)).catch(() => { /* ignore */ });
+                },
+              },
+              {
+                label: "Paste",
+                icon: <ClipboardPaste size={14} />,
+                shortcut: "Ctrl+V",
+                disabled: isReadOnly,
+                onClick: () => {
+                  if (!ta || isReadOnly) return;
+                  navigator.clipboard.readText().then((clip) => {
+                    if (!clip) return;
+                    const s = ta.selectionStart;
+                    const en = ta.selectionEnd;
+                    const cur = latestSourceRef.current;
+                    const next = cur.slice(0, s) + clip + cur.slice(en);
+                    handleChange(next);
+                    requestAnimationFrame(() => {
+                      ta.focus();
+                      ta.selectionStart = ta.selectionEnd = s + clip.length;
+                    });
+                  }).catch(() => { /* ignore */ });
+                },
+              },
+              { separator: true, label: "" },
+              {
+                label: "Select all",
+                icon: <MousePointerClick size={14} />,
+                shortcut: "Ctrl+A",
+                onClick: () => {
+                  if (!ta) return;
+                  ta.focus();
+                  ta.select();
+                },
+              },
+            ]}
+          />
+        );
+      })()}
     </div>
   );
 }

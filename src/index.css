@@ -566,7 +566,8 @@ div:hover > div > .note-menu-btn {
   font-size: 12px;
 }
 
-.ctx-menu-item:hover {
+.ctx-menu-item:hover,
+.ctx-menu-item[data-focused="true"] {
   background: var(--overlay) !important;
 }
 
@@ -574,7 +575,8 @@ div:hover > div > .note-menu-btn {
   color: var(--red) !important;
 }
 
-.ctx-menu-item[data-destructive="true"]:hover {
+.ctx-menu-item[data-destructive="true"]:hover,
+.ctx-menu-item[data-destructive="true"][data-focused="true"] {
   background: rgba(243, 139, 168, 0.1) !important;
 }
 

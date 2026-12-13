@@ -764,7 +764,20 @@ export const useStore = create<GrimoireState>()(
         const openTabs = s.openTabs.filter(id => noteIds.has(id));
         const pinnedTabIds = s.pinnedTabIds.filter(id => noteIds.has(id));
         const activeTabId = s.activeTabId && noteIds.has(s.activeTabId) ? s.activeTabId : (openTabs[0] ?? null);
-        return { notes, openTabs, pinnedTabIds, activeTabId };
+        let removedAtOrBefore = 0;
+        const navigationHistory: string[] = [];
+        for (let i = 0; i < s.navigationHistory.length; i++) {
+          const hid = s.navigationHistory[i];
+          if (noteIds.has(hid)) {
+            navigationHistory.push(hid);
+          } else if (i <= s.navigationIndex) {
+            removedAtOrBefore++;
+          }
+        }
+        const navigationIndex = navigationHistory.length === 0
+          ? -1
+          : Math.max(0, Math.min(s.navigationIndex - removedAtOrBefore, navigationHistory.length - 1));
+        return { notes, openTabs, pinnedTabIds, activeTabId, navigationHistory, navigationIndex };
       }),
       setFolders: (folders) => set({ folders }),
       updateNoteMeta: (noteId, tags, wordCount) =>
@@ -928,8 +941,23 @@ export const useStore = create<GrimoireState>()(
           const nextLoaded = new Set(s.loadedNoteIds); nextLoaded.delete(id);
           const nextContent = new Map(s.noteContent); nextContent.delete(id);
           const nextMeta = new Map(s.noteMeta); nextMeta.delete(id);
-          const nextHistory = s.navigationHistory.filter((nid) => nid !== id);
-          const nextNavIndex = nextHistory.length === 0 ? -1 : Math.min(s.navigationIndex, nextHistory.length - 1);
+          const wasCurrent = s.navigationHistory[s.navigationIndex] === id;
+          let removedAtOrBefore = 0;
+          const nextHistory: string[] = [];
+          for (let i = 0; i < s.navigationHistory.length; i++) {
+            if (s.navigationHistory[i] !== id) {
+              nextHistory.push(s.navigationHistory[i]);
+            } else if (i <= s.navigationIndex) {
+              removedAtOrBefore++;
+            }
+          }
+          let nextNavIndex = nextHistory.length === 0
+            ? -1
+            : Math.max(0, Math.min(s.navigationIndex - removedAtOrBefore, nextHistory.length - 1));
+          if (wasCurrent && nextActiveTab) {
+            const replacementIdx = nextHistory.lastIndexOf(nextActiveTab);
+            if (replacementIdx >= 0) nextNavIndex = replacementIdx;
+          }
           return {
             noteMeta: nextMeta,
             notes: s.notes.filter((n) => n.id !== id),
@@ -1189,12 +1217,13 @@ export const useStore = create<GrimoireState>()(
         set((s) => {
           if (!force && s.pinnedTabIds.includes(noteId)) return s;
           const next = s.openTabs.filter((id) => id !== noteId);
+          const nextPinned = s.pinnedTabIds.filter((id) => id !== noteId);
           let nextActive = s.activeTabId;
           if (s.activeTabId === noteId) {
             const idx = s.openTabs.indexOf(noteId);
             nextActive = next[Math.min(idx, next.length - 1)] ?? null;
           }
-          return { openTabs: next, activeTabId: nextActive };
+          return { openTabs: next, pinnedTabIds: nextPinned, activeTabId: nextActive };
         }),
       setActiveTab: (noteId) => set((s) => {
         if (!noteId) return { activeTabId: null };
@@ -1255,24 +1284,34 @@ export const useStore = create<GrimoireState>()(
       navigateBack: () => {
         let targetId: string | null = null;
         set((s) => {
-          if (s.navigationIndex <= 0) return s;
-          const newIndex = s.navigationIndex - 1;
-          const noteId = s.navigationHistory[newIndex];
+          const hasNotes = s.notes.length > 0;
+          const noteIds = hasNotes ? new Set(s.notes.map((n) => n.id)) : null;
+          let idx = s.navigationIndex - 1;
+          while (idx >= 0 && noteIds && !noteIds.has(s.navigationHistory[idx])) {
+            idx--;
+          }
+          if (idx < 0) return s;
+          const noteId = s.navigationHistory[idx];
           targetId = noteId;
           const openTabs = s.openTabs.includes(noteId) ? s.openTabs : [...s.openTabs, noteId];
-          return { navigationIndex: newIndex, activeTabId: noteId, openTabs };
+          return { navigationIndex: idx, activeTabId: noteId, openTabs };
         });
         if (targetId) get().loadNoteContent(targetId);
       },
       navigateForward: () => {
         let targetId: string | null = null;
         set((s) => {
-          if (s.navigationIndex >= s.navigationHistory.length - 1) return s;
-          const newIndex = s.navigationIndex + 1;
-          const noteId = s.navigationHistory[newIndex];
+          const hasNotes = s.notes.length > 0;
+          const noteIds = hasNotes ? new Set(s.notes.map((n) => n.id)) : null;
+          let idx = s.navigationIndex + 1;
+          while (idx < s.navigationHistory.length && noteIds && !noteIds.has(s.navigationHistory[idx])) {
+            idx++;
+          }
+          if (idx >= s.navigationHistory.length) return s;
+          const noteId = s.navigationHistory[idx];
           targetId = noteId;
           const openTabs = s.openTabs.includes(noteId) ? s.openTabs : [...s.openTabs, noteId];
-          return { navigationIndex: newIndex, activeTabId: noteId, openTabs };
+          return { navigationIndex: idx, activeTabId: noteId, openTabs };
         });
         if (targetId) get().loadNoteContent(targetId);
       },
@@ -1588,6 +1627,7 @@ export const useStore = create<GrimoireState>()(
         gripSyncEnabled: s.gripSyncEnabled, gripUrl: s.gripUrl,
         gripApiKey: isDesktopKeychain() ? "" : s.gripApiKey,
         deviceId: s.deviceId,
+        graphNodeLimit: s.graphNodeLimit,
       }),
     }
   )

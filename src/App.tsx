@@ -1010,6 +1010,16 @@ function App() {
 
     const unsubQc = api.on("app:quick-capture", () => setQuickCaptureOpen(true));
     const unsubUri = api.on("app:uri-action", dispatchUriAction);
+    const unsubTarget = api.on("app:open-target", (raw: unknown) => {
+      if (!raw || typeof raw !== "object") return;
+      const t = raw as { vault?: string; noteId?: string };
+      if (!t.noteId) return;
+      const st = useStore.getState();
+      if (!st.vaultPath) return;
+      const norm = t.noteId.replace(/\\/g, "/").replace(/^\/+/, "");
+      const existing = st.notes.find((n) => n.path === norm || n.id === norm);
+      st.navigateToNote(existing ? existing.id : norm);
+    });
 
     // Drain any `grimoire://` actions queued for this window once its vault lock is ready.
     if (vaultPath && lockedVaultPath === vaultPath) {
@@ -1028,6 +1038,7 @@ function App() {
       void invoke("app:uri-not-ready").catch(() => { /* non-desktop or unavailable */ });
       unsubQc();
       unsubUri();
+      unsubTarget();
     };
   }, [vaultPath, lockedVaultPath]);
 
@@ -1487,26 +1498,12 @@ function App() {
       return;
     }
 
-    // Carry forward incomplete tasks from yesterday
-    const yesterday = new Date(today);
-    yesterday.setDate(today.getDate() - 1);
-    const yStr = localDateString(yesterday);
-    const yId = `daily/${yStr}.md`;
-    const yNote = st.notes.find((n) => n.id === yId || n.path === yId);
-    // Always read yesterday's content from disk (in-memory may be stale or empty from lazy loading)
-    let yContent = "";
-    if (yNote) {
-      try {
-        const { readNote } = await import("@/lib/vault");
-        yContent = await readNote(vp, yNote.path);
-      } catch { /* no yesterday note on disk */ }
-    }
-    const incompleteTasks = yContent
-      ? [...yContent.matchAll(/^- \[ \] .+$/gm)].map((m) => m[0]).join("\n")
-      : "";
-
-    const carrySection = incompleteTasks
-      ? `## Carried Over\n\n${incompleteTasks}\n\n`
+    // Carry forward incomplete tasks from the most recent prior daily note
+    // (up to 14 days back, including live unsaved edits and indented subtasks).
+    const { collectCarryForwardTasks } = await import("@/lib/taskToggle");
+    const carryList = await collectCarryForwardTasks(vp, dateStr);
+    const carrySection = carryList.length > 0
+      ? `## Carried Over\n\n${carryList.join("\n")}\n\n`
       : "";
     const now = Date.now();
     const rawContent = `# {{date}}\n\n${carrySection}## Journal\n\n## Tasks\n\n- [ ] \n\n## Notes\n\n`;
@@ -1523,12 +1520,12 @@ function App() {
   }
 
   const handlePdfExport = useCallback(async (settings: import("@/components/ui/PdfExportDialog").PdfExportSettings, filePath: string) => {
-    if (!activeNote) return;
+    if (!activeNote || !vaultPath) return;
     const { buildPdfHtml } = await import("@/lib/export");
-    const content = getNoteContent(activeNote.id);
-    const pending = useStore.getState().notes.find(n => n.id === activeNote.id)?.content;
-    const finalContent = content || pending || activeNote.content || "# Warning\n\nThe note content could not be retrieved at the time of export. Please try again.";
-    
+    const finalContent = await getLiveNoteContent(vaultPath, activeNote).catch(
+      () => getNoteContent(activeNote.id) || activeNote.content || "",
+    );
+
     const html = buildPdfHtml(activeNote, finalContent, settings.includeTitle, markdownFormatHighlighting);
     await invoke("export_pdf", {
       htmlContent: html,
@@ -1542,7 +1539,7 @@ function App() {
       marginRight: settings.marginRight,
       scale: settings.scale,
     });
-  }, [activeNote, getNoteContent, markdownFormatHighlighting]);
+  }, [activeNote, vaultPath, getNoteContent, markdownFormatHighlighting]);
 
   // Export the note's LIVE text (incl. unsaved edits). activeNote.content is
   // "" for notes loaded from disk, which exported empty files (P1-1).
@@ -1652,6 +1649,10 @@ function App() {
     const activeId = state.activeTabId ?? state.activeNoteId;
     const note = state.notes.find((n) => n.id === activeId);
     if (!note) { addToast?.("Open a note first to insert a template.", "info"); return; }
+    if (state.readOnlyNoteIds.includes(note.id) || state.editorMode === "read") {
+      addToast?.("Switch to Edit or Source mode to insert a template.", "info");
+      return;
+    }
 
     const templates = state.notes
       .filter((n) => /^templates\//i.test(n.path) && n.path.toLowerCase().endsWith(".md"))
@@ -1662,15 +1663,19 @@ function App() {
     const { readNote } = await import("@/lib/vault");
     const raw = await readNote(vp, chosen).catch(() => "");
     if (!raw) return;
+    const capturedSel = captureActiveSelection()?.text ?? "";
+    const liveBody = await getLiveNoteContent(vp, note).catch(() => note.content ?? "");
     const { content: processed, cursorOffset } = processNoteTemplate(raw, {
       title: note.title,
       filename: note.path.split("/").pop() || note.path,
+      selection: capturedSel,
+      content: liveBody,
     });
     await insertMarkdownAtCursor(processed, cursorOffset);
   }, [addToast, insertMarkdownAtCursor]);
 
-  // Transcribe an audio file (local Whisper-compatible endpoint) and insert the
-  // transcript at the cursor as a callout.
+  // Transcribe voice recording or audio file (local Whisper-compatible endpoint)
+  // and insert the transcript at the cursor as a callout.
   const transcribeAudioToNote = useCallback(async () => {
     const state = useStore.getState();
     const activeId = state.activeTabId ?? state.activeNoteId;
@@ -1678,31 +1683,8 @@ function App() {
       addToast?.("Open a note first to insert a transcript.", "info");
       return;
     }
-    if (getBridge().isMobile) {
-      setVoiceCaptureOpen(true);
-      return;
-    }
-    const picked = await getBridge().open({
-      multiple: false,
-      filters: [{ name: "Audio", extensions: ["mp3", "wav", "m4a", "ogg", "flac", "aac", "webm", "mp4"] }],
-    });
-    const audioPath = Array.isArray(picked) ? picked[0] : picked;
-    if (!audioPath) return;
-
-    const loadingId = addToast?.("Transcribing audio…", "loading");
-    try {
-      const { base64, name } = await invoke<{ base64: string; name: string }>("read_binary_file", { path: audioPath });
-      const text = await transcribeAudio(state.transcribeAI, base64, name);
-      if (loadingId) removeToast?.(loadingId);
-      if (!text.trim()) { addToast?.("Transcription returned no text.", "info"); return; }
-      const body = text.trim().replace(/\n/g, "\n> ");
-      await insertMarkdownAtCursor(`\n> [!quote] Transcript — ${name}\n> ${body}\n`);
-      addToast?.("Transcript inserted.", "success", 2500);
-    } catch (e) {
-      if (loadingId) removeToast?.(loadingId);
-      addToast?.(`Transcription failed: ${String(e)}`, "error", 6000);
-    }
-  }, [addToast, removeToast, insertMarkdownAtCursor]);
+    setVoiceCaptureOpen(true);
+  }, [addToast]);
 
   // AI vault consolidation: one overview note per tag under consolidated/.
   const consolidateVaultByTag = useCallback(async () => {
@@ -2912,7 +2894,16 @@ function App() {
                   await writeNote(vp, target.notePath, resolvedContent);
                 }
               };
-              if (choice === "theirs") {
+              if (choice === "mine") {
+                const curSt = useStore.getState();
+                const existingNote = curSt.notes.find((n) => n.id === target.noteId);
+                const liveMine = existingNote
+                  ? await getLiveNoteContent(vp, existingNote).catch(() => target.localContent)
+                  : target.localContent;
+                await writeResolved(liveMine);
+                useStore.getState().forceSetNoteContent(target.noteId, liveMine);
+                useStore.getState().markSaved(target.noteId);
+              } else if (choice === "theirs") {
                 await writeResolved(target.remoteContent);
                 useStore.getState().forceSetNoteContent(target.noteId, target.remoteContent);
                 useStore.getState().markSaved(target.noteId);
@@ -2960,12 +2951,30 @@ function App() {
                 const st = useStore.getState();
                 const target = st.notes.find((n) => n.path === relPath);
                 if (target) {
+                  const existingTimer = saveTimers.current.get(target.id);
+                  if (existingTimer) {
+                    clearTimeout(existingTimer);
+                    saveTimers.current.delete(target.id);
+                  }
                   st.forceSetNoteContent(target.id, restoredContent);
+                  st.setNoteMetaFromContent(target.id, restoredContent);
+                  st.markSaved(target.id);
                   st.bumpExternalVersion(target.id);
                 }
                 addToast(`Restored snapshot for ${relPath}`, "success", 2500);
               }}
               onRestoredTrash={(restoredPath) => {
+                const st = useStore.getState();
+                const capturedVp = st.vaultPath;
+                if (capturedVp) {
+                  void loadVault(capturedVp, st.detectAllExtensions, st.showHiddenFolders, st.showHiddenFiles)
+                    .then((loaded) => {
+                      if (useStore.getState().vaultPath !== capturedVp) return;
+                      useStore.getState().setNotes(loaded.notes);
+                      useStore.getState().setFolders(loaded.folders);
+                    })
+                    .catch(() => { /* best-effort */ });
+                }
                 addToast(`Restored ${restoredPath} from Trash`, "success", 2500);
               }}
             />

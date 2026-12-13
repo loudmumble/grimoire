@@ -6,7 +6,7 @@ import { useEffect, useRef, useCallback } from "react";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { EditorState, EditorSelection, Compartment } from "@codemirror/state";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { syntaxHighlighting, defaultHighlightStyle, indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { defaultKeymap, historyKeymap, history, indentWithTab } from "@codemirror/commands";
 import { searchKeymap, search } from "@codemirror/search";
@@ -18,6 +18,7 @@ import { useShallow } from "zustand/react/shallow";
 import { advancedTablesExtension } from "./advancedTablesExtension";
 import { setActiveCmEditorView, getActiveCmEditorView } from "./cmEditorViewRef";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
+import { useCodeMirrorContextMenu } from "./CodeMirrorContextMenu";
 
 interface VimEditorProps {
   noteId: string;
@@ -34,10 +35,16 @@ const catppuccinTheme = EditorView.theme({
     color: "var(--text)",
     fontFamily: "var(--editor-font-family, 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace)",
     fontSize: "var(--editor-font-size, 15px)",
+    lineHeight: "var(--editor-line-height, 1.65)",
   },
-  ".cm-content": { padding: "16px 20px", caretColor: "var(--text)" },
+  ".cm-content": {
+    padding: "16px var(--editor-padding, 40px)",
+    caretColor: "var(--text)",
+    maxWidth: "var(--readable-max-width, 100%)",
+    margin: "0 auto",
+  },
   ".cm-cursor": { borderLeftColor: "var(--text)", borderLeftWidth: "2px" },
-  "&.cm-focused .cm-cursor": { borderLeftColor: "var(--mauve)" },
+  "&.cm-focused .cm-cursor": { borderLeftColor: "var(--accent, var(--mauve))" },
   ".cm-activeLine": { background: "var(--surface)" },
   ".cm-gutters": {
     background: "var(--bg)", color: "var(--muted)",
@@ -90,7 +97,10 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
           keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
           wrapCompartment.current.of(wordWrap ? EditorView.lineWrapping : []),
           spellCompartment.current.of(EditorView.contentAttributes.of({ spellcheck: String(spellCheck), autocorrect: spellCheck ? "on" : "off", autocapitalize: spellCheck ? "sentences" : "off" })),
-          tabSizeCompartment.current.of(EditorState.tabSize.of(tabSize || 4)),
+          tabSizeCompartment.current.of([
+            EditorState.tabSize.of(tabSize || 4),
+            indentUnit.of(" ".repeat(tabSize || 4)),
+          ]),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               const text = update.state.doc.toString();
@@ -187,7 +197,10 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
       effects: [
         wrapCompartment.current.reconfigure(wordWrap ? EditorView.lineWrapping : []),
         spellCompartment.current.reconfigure(EditorView.contentAttributes.of({ spellcheck: String(spellCheck), autocorrect: spellCheck ? "on" : "off", autocapitalize: spellCheck ? "sentences" : "off" })),
-        tabSizeCompartment.current.reconfigure(EditorState.tabSize.of(tabSize || 4)),
+        tabSizeCompartment.current.reconfigure([
+          EditorState.tabSize.of(tabSize || 4),
+          indentUnit.of(" ".repeat(tabSize || 4)),
+        ]),
         lineNumCompartment.current.reconfigure(showLineNumbers !== false ? lineNumbers() : []),
       ],
     });
@@ -236,10 +249,13 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
     [openNoteRespectingSetting]
   );
 
+  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef);
+
   return (
     <div style={{ display: "flex", height: "100%", overflow: "hidden", overflowX: "clip" }}>
       <div
         ref={containerRef}
+        onContextMenu={onContextMenu}
         style={{
           flex: 1,
           minWidth: 0,
@@ -249,6 +265,7 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
           borderRight: showPreview ? "1px solid var(--overlay)" : "none",
         }}
       />
+      {menuElement}
       {showPreview && (
         <div style={{ flex: 1, minWidth: 0, position: "relative", display: "flex", flexDirection: "column", overflow: "hidden" }}>
           <button
@@ -274,7 +291,7 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
             <X size={14} />
           </button>
           <div style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}>
-            <MarkdownPreview content={content.replace(/^---[\s\S]*?---\r?\n/, "")} onWikilinkClick={handleWikilinkClick} />
+            <MarkdownPreview noteId={noteId} content={content.replace(/^---[\s\S]*?---\r?\n/, "")} onWikilinkClick={handleWikilinkClick} />
           </div>
         </div>
       )}

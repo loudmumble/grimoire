@@ -7,7 +7,7 @@ import { useEffect, useRef } from "react";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { EditorState, EditorSelection, Compartment } from "@codemirror/state";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { syntaxHighlighting, defaultHighlightStyle, indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { defaultKeymap, historyKeymap, history, indentWithTab } from "@codemirror/commands";
 import { useStore } from "@/store";
@@ -15,6 +15,7 @@ import { useShallow } from "zustand/react/shallow";
 import { advancedTablesExtension } from "./advancedTablesExtension";
 import { setActiveCmEditorView, getActiveCmEditorView, saveSourceCursor, restoreSourceCursor } from "./cmEditorViewRef";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
+import { useCodeMirrorContextMenu } from "./CodeMirrorContextMenu";
 
 interface SourceEditorProps {
   noteId: string;
@@ -29,10 +30,16 @@ const sourceTheme = EditorView.theme({
     color: "var(--text)",
     fontFamily: "var(--editor-font-family, 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace)",
     fontSize: "var(--editor-font-size, 15px)",
+    lineHeight: "var(--editor-line-height, 1.65)",
   },
-  ".cm-content": { padding: "var(--editor-padding, 40px) 20px", caretColor: "var(--text)" },
+  ".cm-content": {
+    padding: "16px var(--editor-padding, 40px)",
+    caretColor: "var(--text)",
+    maxWidth: "var(--readable-max-width, 100%)",
+    margin: "0 auto",
+  },
   ".cm-cursor": { borderLeftColor: "var(--text)", borderLeftWidth: "2px" },
-  "&.cm-focused .cm-cursor": { borderLeftColor: "var(--mauve)" },
+  "&.cm-focused .cm-cursor": { borderLeftColor: "var(--accent, var(--mauve))" },
   ".cm-activeLine": { background: "var(--surface)" },
   ".cm-gutters": {
     background: "var(--bg)", color: "var(--muted)",
@@ -71,7 +78,10 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
       keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
       wrapCompartment.current.of(wordWrap ? EditorView.lineWrapping : []),
       spellCompartment.current.of(EditorView.contentAttributes.of({ spellcheck: String(spellCheck), autocorrect: spellCheck ? "on" : "off", autocapitalize: spellCheck ? "sentences" : "off" })),
-      tabSizeCompartment.current.of(EditorState.tabSize.of(tabSize || 4)),
+      tabSizeCompartment.current.of([
+        EditorState.tabSize.of(tabSize || 4),
+        indentUnit.of(" ".repeat(tabSize || 4)),
+      ]),
       lineNumCompartment.current.of(showLineNumbers !== false ? lineNumbers() : []),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
@@ -182,7 +192,10 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
     viewRef.current.dispatch({
       effects: [
         lineNumCompartment.current.reconfigure(showLineNumbers !== false ? lineNumbers() : []),
-        tabSizeCompartment.current.reconfigure(EditorState.tabSize.of(tabSize || 4)),
+        tabSizeCompartment.current.reconfigure([
+          EditorState.tabSize.of(tabSize || 4),
+          indentUnit.of(" ".repeat(tabSize || 4)),
+        ]),
         wrapCompartment.current.reconfigure(wordWrap ? EditorView.lineWrapping : []),
         spellCompartment.current.reconfigure(EditorView.contentAttributes.of({ spellcheck: String(spellCheck), autocorrect: spellCheck ? "on" : "off", autocapitalize: spellCheck ? "sentences" : "off" })),
       ],
@@ -229,10 +242,16 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
     });
   }, [noteId, pendingScrollNoteId, pendingScrollLine]);
 
+  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef);
+
   return (
-    <div
-      ref={containerRef}
-      style={{ flex: 1, height: "100%", overflowY: "auto", overflowX: "clip" }}
-    />
+    <>
+      <div
+        ref={containerRef}
+        onContextMenu={onContextMenu}
+        style={{ flex: 1, height: "100%", overflowY: "auto", overflowX: "clip" }}
+      />
+      {menuElement}
+    </>
   );
 }

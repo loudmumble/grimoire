@@ -80,6 +80,37 @@ function resolveSafePath(vaultRoot: string, relPath: string): string {
   return resolveCanonicalVaultPath(vaultRoot, relPath);
 }
 
+function resolveCanonicalTarget(targetPath: string): string {
+  const missing: string[] = [];
+  let cur = path.resolve(targetPath);
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    missing.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const realBase = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+  return missing.length > 0 ? path.join(realBase, ...missing) : realBase;
+}
+
+function assertNotInternalMetadata(vaultRoot: string, full: string): void {
+  const lexicalRel = path.relative(vaultRoot, full).replace(/\\/g, "/");
+  if (lexicalRel === ".grimoire" || lexicalRel.startsWith(".grimoire/")) {
+    throw new Error("Access to internal .grimoire/ metadata is forbidden");
+  }
+  const realVault = fs.existsSync(vaultRoot) ? fs.realpathSync(vaultRoot) : path.resolve(vaultRoot);
+  const realFull = resolveCanonicalTarget(full);
+  const canonicalRel = path.relative(realVault, realFull).replace(/\\/g, "/");
+  if (
+    canonicalRel === ".grimoire" ||
+    canonicalRel.startsWith(".grimoire/") ||
+    canonicalRel.startsWith("..") ||
+    path.isAbsolute(canonicalRel)
+  ) {
+    throw new Error("Access to internal .grimoire/ metadata is forbidden");
+  }
+}
+
 async function walkMarkdownFiles(vaultRoot: string, folderPrefix = ""): Promise<string[]> {
   const root = path.resolve(vaultRoot);
   const startDir = folderPrefix ? resolveSafePath(root, folderPrefix) : root;
@@ -328,6 +359,7 @@ export async function executeMcpTool(
         throw new Error("path must be a vault-relative .md file");
       }
       const full = resolveSafePath(vaultRoot, rel);
+      assertNotInternalMetadata(vaultRoot, full);
       await enqueueMcpWrite(full, () => atomicWriteMcp(full, content));
       return { ok: true, path: rel };
     }
@@ -342,6 +374,7 @@ export async function executeMcpTool(
         throw new Error("path must be a vault-relative .md file");
       }
       const full = resolveSafePath(vaultRoot, rel);
+      assertNotInternalMetadata(vaultRoot, full);
       await enqueueMcpWrite(full, async () => {
         const existing = await fsp.readFile(full, "utf-8").catch(() => "");
         const next = existing ? `${existing.trimEnd()}\n\n${text}\n` : `${text}\n`;

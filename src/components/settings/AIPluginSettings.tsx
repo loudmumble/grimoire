@@ -1202,10 +1202,10 @@ export default function AIPluginSettings() {
               padding: "5px 12px", borderRadius: 6, fontSize: 11, cursor: "pointer",
               background: "var(--surface0, var(--overlay))", color: "var(--subtext0, var(--muted))",
               display: "flex", alignItems: "center", gap: 5, border: "none",
-              opacity: (!enableSmartConnections || !vaultPath) ? 0.5 : 1,
+              opacity: !vaultPath ? 0.5 : 1,
             }}
             onClick={handleIndexVault}
-            disabled={!enableSmartConnections || !vaultPath || indexing}
+            disabled={!vaultPath || indexing}
           >
             {indexing
               ? <><Loader2 size={11} style={{ animation: "spin 1s linear infinite" }} /> Indexing...</>

@@ -52,28 +52,34 @@ export default function CanvasView({ noteId }: CanvasViewProps) {
     origH?: number;
   } | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadGenRef = useRef(0);
   const latestDocRef = useRef<CanvasDocument>(doc);
   const revisionRef = useRef(0);
   const savedRevisionRef = useRef(0);
 
   const loadCanvas = useCallback(async () => {
     if (!vaultPath || !notePath) return;
+    const gen = ++loadGenRef.current;
     setLoadState("loading");
     setLoadError(null);
     try {
       const raw = await invoke<string>("read_file", { vault: vaultPath, path: notePath });
+      if (gen !== loadGenRef.current) return;
       const parsed = parseCanvasJson(raw);
       latestDocRef.current = parsed;
       setDoc(parsed);
       setLoadState("ready");
     } catch (err) {
+      if (gen !== loadGenRef.current) return;
       setLoadError(err instanceof Error ? err.message : String(err));
       setLoadState("error");
     }
   }, [vaultPath, notePath]);
 
   useEffect(() => {
+    const genRef = loadGenRef;
     void loadCanvas();
+    return () => { genRef.current++; };
   }, [loadCanvas]);
 
   const initialExternalRef = useRef(true);
@@ -88,7 +94,7 @@ export default function CanvasView({ noteId }: CanvasViewProps) {
 
   const flushSave = useCallback(
     async (targetDoc: CanvasDocument, targetRev: number) => {
-      if (!vaultPath || !notePath) return;
+      if (!vaultPath || !notePath || useStore.getState().readOnlyNoteIds.includes(noteId)) return;
       try {
         await invoke("write_file", {
           vault: vaultPath,
@@ -108,7 +114,7 @@ export default function CanvasView({ noteId }: CanvasViewProps) {
         setHasUnsaved(true);
       }
     },
-    [vaultPath, notePath],
+    [vaultPath, notePath, noteId],
   );
 
   // Flush any pending unsaved revision cleanly on unmount (e.g. switching canvases)
@@ -122,7 +128,7 @@ export default function CanvasView({ noteId }: CanvasViewProps) {
         clearTimeout(timer.current);
         timer.current = null;
       }
-      if (rev.current > saved.current && vaultPath && notePath) {
+      if (rev.current > saved.current && vaultPath && notePath && !useStore.getState().readOnlyNoteIds.includes(noteId)) {
         void invoke("write_file", {
           vault: vaultPath,
           path: notePath,
@@ -130,7 +136,7 @@ export default function CanvasView({ noteId }: CanvasViewProps) {
         }).catch(() => { /* best-effort flush on unmount */ });
       }
     };
-  }, [vaultPath, notePath]);
+  }, [vaultPath, notePath, noteId]);
 
   const scheduleSave = useCallback(
     (nextDoc: CanvasDocument, rev: number) => {
@@ -147,6 +153,7 @@ export default function CanvasView({ noteId }: CanvasViewProps) {
   const mutate = useCallback(
     (updater: (prev: CanvasDocument) => CanvasDocument) => {
       if (loadState !== "ready") return;
+      if (useStore.getState().readOnlyNoteIds.includes(noteId)) return;
       setDoc((prev) => {
         const next = updater(prev);
         latestDocRef.current = next;
@@ -156,7 +163,7 @@ export default function CanvasView({ noteId }: CanvasViewProps) {
         return next;
       });
     },
-    [loadState, scheduleSave],
+    [loadState, noteId, scheduleSave],
   );
 
   const canvasRootRef = useRef<HTMLDivElement>(null);
