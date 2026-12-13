@@ -103,6 +103,8 @@ export function buildNoteFileMenu(o: NoteMenuOptions): MenuItemDef[] {
   const md = isMarkdown(note.path);
   const viewer = isCustomViewerFile(note.path);
   const explorer = surface === "explorer";
+  // Callers that don't pass `locked` (the explorer) still hide content rewrites.
+  const locked = o.locked ?? A.isNoteLocked(note.id);
 
   const bookmark: MenuItemDef = {
     id: "file.bookmark",
@@ -141,7 +143,7 @@ export function buildNoteFileMenu(o: NoteMenuOptions): MenuItemDef[] {
     id: "file.merge",
     label: "Merge entire file with...",
     icon: <Merge size={I} />,
-    hidden: !md || o.locked,
+    hidden: !md || locked,
     onClick: () => { void A.mergeNoteWithPrompt(note); },
   };
   const system: MenuItemDef[] = [
@@ -194,7 +196,7 @@ export function buildNoteFileMenu(o: NoteMenuOptions): MenuItemDef[] {
     move,
     bookmark,
     merge,
-    { id: "file.add-property", label: "Add file property", icon: <FilePlus size={I} />, hidden: !md || o.locked, onClick: () => { void A.addNotePropertyWithPrompt(note); } },
+    { id: "file.add-property", label: "Add file property", icon: <FilePlus size={I} />, hidden: !md || locked, onClick: () => { void A.addNotePropertyWithPrompt(note); } },
     SEP,
     exportPdf,
     SEP,

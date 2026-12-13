@@ -1363,11 +1363,14 @@ export default function GrimoireEditor({
   const readingContainerRef = useRef<HTMLDivElement>(null);
   const milkdownScrollRef = useRef<HTMLDivElement>(null);
 
-  // Ctrl+F / Ctrl+H opens FindBar in all modes except vim (which has its own / search).
+  // Ctrl+F / Ctrl+H opens FindBar in every editor except the Vim editor (which
+  // has its own / search). Vim only takes over Edit mode: with Vim on, Source and
+  // Reading still use the FindBar, matching the menus' `vimActive` rule.
   // In source mode, searchKeymap is intentionally absent from SourceEditor so
   // this window listener is the sole Ctrl+F/H handler — no duplicate panels.
+  const vimEditorActive = vimMode && !isReadOnly && !isSourceMode;
   useEffect(() => {
-    if (vimMode) return;
+    if (vimEditorActive) return;
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "f" || e.key === "h")) {
         e.preventDefault();
@@ -1386,7 +1389,7 @@ export default function GrimoireEditor({
       window.removeEventListener("keydown", handler);
       window.removeEventListener("grimoire:open-findbar", openHandler);
     };
-  }, [vimMode]);
+  }, [vimEditorActive]);
 
   useEffect(() => { fmRef.current = fm; }, [fm]);
   useEffect(() => { onChangeRef.current = onChange; }, [onChange]);

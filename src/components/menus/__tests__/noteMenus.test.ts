@@ -11,6 +11,7 @@ vi.mock("@/lib/liveContent", () => ({ renameNoteAndLinks: vi.fn(), getLiveNoteCo
 const store = {
   openTabs: [] as string[], pinnedTabIds: [] as string[], closeTab: vi.fn(),
   setEditorMode: vi.fn(), activeTabId: "a.md", activeNoteId: null,
+  readOnlyNoteIds: [] as string[],
 };
 vi.mock("@/store", () => ({ useStore: { getState: () => store } }));
 
@@ -165,6 +166,18 @@ describe("context menu parity (negative)", () => {
       expect(got, surface).not.toContain("file.merge");
       expect(got, surface).not.toContain("file.add-property");
     }
+  });
+
+  it("explorer reads the lock from the store when the caller omits it", () => {
+    store.readOnlyNoteIds = ["folder/a.md"];
+    try {
+      const got = ids(build("explorer"));
+      expect(got).not.toContain("file.merge");
+      expect(got).not.toContain("file.add-property");
+    } finally {
+      store.readOnlyNoteIds = [];
+    }
+    expect(ids(build("explorer"))).toContain("file.merge");
   });
 
   it("pinned tab offers Unpin, not Pin", () => {

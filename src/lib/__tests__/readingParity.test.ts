@@ -85,9 +85,14 @@ describe("materializeReadingBlankLines", () => {
   });
 
   it("NEGATIVE: never inserts markup inside raw HTML blocks", () => {
-    for (const md of ["<pre>\na\n\n\nb\n</pre>", "<!--\na\n\n\nb\n-->", "<script>\nx\n\n\ny\n</script>"]) {
+    for (const md of ["<pre>\na\n\n\nb\n</pre>", "<!--\na\n\n\nb\n-->", "<script>\nx\n\n\ny\n</script>", "<style>\nx\n\n\ny\n</style>", "<textarea>\nx\n\n\ny\n</textarea>"]) {
       expect(materializeReadingBlankLines(md), md).toBe(md);
     }
+  });
+
+  it("treats the short comments <!--> and <!---> as complete", () => {
+    expect(blanks(materializeReadingBlankLines("<!-->\n\n\na\n\n\nb"))).toBe(2);
+    expect(blanks(materializeReadingBlankLines("<!--->\n\n\na\n\n\nb"))).toBe(2);
   });
 
   it("still handles gaps after a raw HTML block ends", () => {

@@ -137,7 +137,8 @@ export function openToTheRight(noteId: string): void {
   useStore.getState().setSplitNoteId(noteId);
 }
 
-export function openNoteInNewWindow(noteId: string): void {
+/** Open a note in its own window; `line` scrolls it there (link #heading / #^block). */
+export function openNoteInNewWindow(noteId: string, line?: number | null): void {
   const st = useStore.getState();
   const note = st.notes.find((n) => n.id === noteId);
   const label = `note-${noteId.replace(/[^a-zA-Z0-9]/g, "-")}`;
@@ -154,6 +155,7 @@ export function openNoteInNewWindow(noteId: string): void {
       name: st.vaultName ?? "",
       noteId,
       window: "secondary",
+      ...(line != null ? { line: String(line) } : {}),
     }).toString()}`,
   });
 }
@@ -318,6 +320,11 @@ export async function mergeNoteWithPrompt(note: Note): Promise<void> {
       getLiveNoteContent(vaultPath, src),
     ]);
     const merged = `${targetText.trimEnd()}\n\n---\n\n# Merged from: ${src.title}\n\n${srcText}`;
+    // The note may have been locked while the prompt or the reads were pending.
+    if (isNoteLocked(note.id)) {
+      await appAlert(`"${note.title}" was locked before the merge finished. Nothing was written.`);
+      return;
+    }
     await writeNote(vaultPath, note.path, merged);
     applyNoteContentChange(note.id, merged);
     useStore.getState().markSaved(note.id);
@@ -457,16 +464,15 @@ export function openNoteIn(noteId: string, mode: LinkOpenMode): void {
 }
 
 /**
- * Open a wikilink the way a click does, keeping its #heading or #^block:
- * the note opens scrolled to that line. "Open to the right" and "new window"
- * show the note from the top (those panes have no scroll target).
+ * Open a wikilink the way a click does, keeping its #heading or #^block: the
+ * note opens scrolled to that line in every place (tab, split pane, window).
  */
 export async function openLinkTarget(rawTarget: string, mode: LinkOpenMode): Promise<void> {
   const parsed = parseWikilinkTarget(rawTarget);
   const st = useStore.getState();
   const note = parsed.target ? resolveLinkTarget(st.notes, parsed.target) : undefined;
   if (!note) return;
-  if ((!parsed.heading && !parsed.blockId) || mode === "right" || mode === "window") {
+  if (!parsed.heading && !parsed.blockId) {
     openNoteIn(note.id, mode);
     return;
   }
@@ -476,8 +482,12 @@ export async function openLinkTarget(rawTarget: string, mode: LinkOpenMode): Pro
     live = useStore.getState().noteContent.get(note.id) ?? "";
   }
   const line = (parsed.blockId ? resolveBlockById(live, parsed.blockId) : resolveHeadingSection(live, parsed.heading!))?.line;
-  if (mode === "tab") {
-    openInNewTab(note.id);
+  if (mode === "window") {
+    openNoteInNewWindow(note.id, line);
+  } else if (mode === "tab" || mode === "right") {
+    // The editor showing this note (new tab or split pane) consumes the scroll.
+    if (mode === "tab") openInNewTab(note.id);
+    else openToTheRight(note.id);
     if (line != null) useStore.setState({ pendingScrollLine: line, pendingScrollNoteId: note.id });
   } else {
     useStore.getState().navigateToNote(note.id, line);
@@ -496,16 +506,20 @@ export async function createNoteForLink(target: string): Promise<void> {
     st.openNoteRespectingSetting(id);
     return;
   }
-  if (!st.vaultPath) return;
+  const vaultPath = st.vaultPath;
+  if (!vaultPath) return;
   const content = `# ${target}\n\n`;
   try {
-    await createFileExclusive(st.vaultPath, id, content);
+    await createFileExclusive(vaultPath, id, content);
   } catch (err) {
     await appAlert(isAlreadyExists(err)
       ? `"${id}" already exists on disk. It will appear once the vault refreshes.`
       : `Couldn't create "${id}": ${err instanceof Error ? err.message : String(err)}`);
     return;
   }
+  // The user switched vaults while the write was pending: the file belongs to
+  // the old vault and shows up there on its next refresh.
+  if (useStore.getState().vaultPath !== vaultPath) return;
   const now = Date.now();
   useStore.getState().addNote({ id, title: target, content, path: id, wordCount: 0, createdAt: now, updatedAt: now, tags: [] });
   useStore.getState().openNoteRespectingSetting(id);
@@ -514,19 +528,21 @@ export async function createNoteForLink(target: string): Promise<void> {
 /** Create an empty JSON Canvas in a folder and open it (Obsidian: "New canvas"). */
 export async function createCanvasInFolder(folder: string): Promise<void> {
   const st = useStore.getState();
-  if (!st.vaultPath) return;
+  const vaultPath = st.vaultPath;
+  if (!vaultPath) return;
   const taken = st.notes.map((n) => n.path);
   const content = `${JSON.stringify({ nodes: [], edges: [] }, null, 2)}\n`;
   for (let attempt = 0; attempt < 20; attempt++) {
     const path = nextUntitledPath(taken, folder, "canvas");
     try {
-      await createFileExclusive(st.vaultPath, path, content);
+      await createFileExclusive(vaultPath, path, content);
     } catch (err) {
       // A file the note list doesn't know about yet: try the next name.
       if (isAlreadyExists(err)) { taken.push(path); continue; }
       await appAlert(`Couldn't create canvas: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
+    if (useStore.getState().vaultPath !== vaultPath) return; // vault switched mid-write
     const now = Date.now();
     useStore.getState().addNote({ id: path, title: path.split("/").pop()!.replace(/\.canvas$/, ""), content, path, wordCount: 0, createdAt: now, updatedAt: now, tags: [] });
     if (folder) useStore.getState().ensureFoldersExpanded([folder]);

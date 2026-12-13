@@ -38,7 +38,10 @@ export function materializeReadingBlankLines(markdown: string): string {
     const endRe = tag ? new RegExp(`</${tag}>`, "i") : HTML_COMMENT_OPEN_RE.test(line) ? /-->/ : null;
     if (endRe) {
       let j = i;
-      while (j < lines.length && !endRe.test(j === i ? line.replace(/^ {0,3}<!--/, "") : lines[j])) j++;
+      // After stripping the opener, "<!-->" and "<!--->" are complete comments
+      // (CommonMark), so a leading ">" / "->" ends the block on this line.
+      const firstRest = tag ? line : line.replace(/^ {0,3}<!--/, "").replace(/^-?>/, "-->");
+      while (j < lines.length && !endRe.test(j === i ? firstRest : lines[j])) j++;
       const end = Math.min(j, lines.length - 1);
       for (let k = i; k <= end; k++) out.push(lines[k]);
       i = end + 1;

@@ -147,6 +147,20 @@ await page.locator(".cm-content .cm-line").last().click({ button: "right" });
 labels = await menuLabels();
 expectAll(labels, ["Add link", "Format", "Paragraph", "Insert", "Cut", "Copy", "Paste", "Select all", "Export to PDF...", "File"], "vim mode: editor items + Export to PDF + File");
 await closeMenu();
+// Vim only replaces the Edit-mode editor: with Vim on, Source mode still
+// offers File > Find, and choosing it must actually open the find bar.
+await modeBtn("Source").click();
+await page.waitForTimeout(800);
+await page.locator(".cm-content .cm-line").last().click({ button: "right" });
+await page.locator('.ctx-menu [data-menu-id="editor.file"]').hover();
+await page.waitForTimeout(200);
+await page.locator('.ctx-menu [data-menu-id="file.find"]').click();
+await page.waitForTimeout(400);
+check(await page.locator('input[placeholder="Find in note"]').count() === 1, "vim on + Source mode: File > Find opens the find bar");
+await page.keyboard.press("Escape");
+await page.waitForTimeout(200);
+await modeBtn("Edit").click();
+await page.waitForTimeout(600);
 await page.evaluate(() => window.__grimoireStore.getState().setVimMode(false));
 await page.waitForTimeout(600);
 
@@ -187,6 +201,7 @@ await page.waitForTimeout(300);
 await page.locator('[role="tab"][aria-label="alpha"]').first().click();
 await page.waitForTimeout(600);
 await page.locator(".grimoire-reader-mode .grimoire-wikilink").first().click({ button: "right" });
+check((await page.locator('.ctx-menu [data-menu-id="link.open-window"]').count()) === 1, "desktop: wikilink menu has Open in new window");
 await page.locator('.ctx-menu [data-menu-id="link.open-tab"]').click();
 await page.waitForTimeout(600);
 check(await page.locator('[role="tab"][aria-label="beta"]').count() === 1, "wikilink Open in new tab opens the linked note");
@@ -221,6 +236,27 @@ const pad = await page.evaluate(() => getComputedStyle(document.querySelector(".
 check(pad === "16px", "mobile: Reading view uses the mobile editor padding", pad);
 const innerPad = await page.evaluate(() => getComputedStyle(document.querySelector(".grimoire-reading-view .grimoire-prose")).paddingLeft);
 check(innerPad === "0px", "mobile: Reading view does NOT double the padding", innerPad);
+await page.mouse.click(5, 5);
+await page.waitForTimeout(200);
+// The tab menu carries "Open in new window" on desktop (spec), so its absence
+// here proves the mobile filter, not a missing item.
+await page.locator('[role="tab"][aria-label="beta"]').first().click({ button: "right" });
+await page.waitForTimeout(300);
+const mobileTabIds = await page.evaluate(() => [...document.querySelectorAll('[role="menu"] [data-menu-id]')].map((e) => e.getAttribute("data-menu-id")));
+expectAll(mobileTabIds, ["tab.close"], "mobile sheet: tab menu is shown");
+expectNone(mobileTabIds, ["open.window"], "mobile sheet: tab menu has no Open in new window");
+await page.mouse.click(5, 5);
+await page.waitForTimeout(200);
+// A resolved wikilink: link items present, "Open in new window" absent.
+await page.evaluate(() => window.__grimoireStore.getState().openTab("alpha.md"));
+await page.waitForTimeout(600);
+if (!(await page.locator(".grimoire-reader-mode").count())) await modeBtn("Reading").click();
+await page.waitForTimeout(500);
+await page.locator(".grimoire-reader-mode .grimoire-wikilink").first().click({ button: "right" });
+await page.waitForTimeout(300);
+const mobileLinkIds = await page.evaluate(() => [...document.querySelectorAll('[role="menu"] [data-menu-id]')].map((e) => e.getAttribute("data-menu-id")));
+expectAll(mobileLinkIds, ["link.open", "link.open-tab"], "mobile sheet: wikilink menu is shown");
+expectNone(mobileLinkIds, ["link.open-window"], "mobile sheet: wikilink menu has no Open in new window");
 await page.mouse.click(5, 5);
 await page.evaluate(() => document.documentElement.removeAttribute("data-platform"));
 await page.waitForTimeout(300);

@@ -1876,8 +1876,10 @@ function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const noteId = params.get('noteId');
+    // `line` comes from a link's #heading / #^block opened in a new window.
+    const line = Number.parseInt(params.get('line') ?? '', 10);
     if (noteId && notesLoaded) {
-      navigateToNote(noteId);
+      navigateToNote(noteId, Number.isFinite(line) ? line : undefined);
     }
   }, [notesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
