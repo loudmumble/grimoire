@@ -242,7 +242,7 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
     });
   }, [noteId, pendingScrollNoteId, pendingScrollLine]);
 
-  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef);
+  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef, noteId);
 
   return (
     <>

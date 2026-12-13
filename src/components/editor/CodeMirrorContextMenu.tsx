@@ -125,7 +125,24 @@ function currentTimeStr(): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | null>) {
+function getParagraphAtPos(view: EditorView, pos: number): string {
+  const doc = view.state.doc;
+  const curLine = doc.lineAt(pos);
+  if (!curLine.text.trim()) return "";
+  let startLine = curLine.number;
+  while (startLine > 1 && doc.line(startLine - 1).text.trim() !== "") {
+    startLine--;
+  }
+  let endLine = curLine.number;
+  while (endLine < doc.lines && doc.line(endLine + 1).text.trim() !== "") {
+    endLine++;
+  }
+  const from = doc.line(startLine).from;
+  const to = doc.line(endLine).to;
+  return doc.sliceString(from, to).trim();
+}
+
+export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | null>, noteId?: string) {
   const [ctxMenu, setCtxMenu] = useState<CmContextMenuState | null>(null);
 
   const onContextMenu = useCallback((e: React.MouseEvent) => {
@@ -150,6 +167,7 @@ export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | n
     <CodeMirrorContextMenuOverlay
       ctxMenu={ctxMenu}
       viewRef={viewRef}
+      noteId={noteId}
       onClose={close}
     />
   ) : null;
@@ -160,10 +178,12 @@ export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | n
 function CodeMirrorContextMenuOverlay({
   ctxMenu,
   viewRef,
+  noteId,
   onClose,
 }: {
   ctxMenu: CmContextMenuState;
   viewRef: React.RefObject<EditorView | null>;
+  noteId?: string;
   onClose: () => void;
 }) {
   const { aiPromptPresets, inlineAI, notes, activeNoteId } = useStore(useShallow((s) => ({
@@ -177,7 +197,8 @@ function CodeMirrorContextMenuOverlay({
   const view = viewRef.current;
   const sel = view?.state.selection.main;
   const hasSelection = Boolean(sel && sel.from !== sel.to);
-  const activeNote = notes.find((n) => n.id === activeNoteId);
+  const resolvedNoteId = noteId ?? activeNoteId;
+  const targetNote = notes.find((n) => n.id === resolvedNoteId);
 
   const cmAIAdapter: EditorAIAdapter = {
     capture: () => {
@@ -187,13 +208,13 @@ function CodeMirrorContextMenuOverlay({
       const doc = v.state.doc;
       const isSel = from !== to;
       const selectionText = isSel ? v.state.sliceDoc(from, to) : "";
-      const fallbackText = isSel ? selectionText : (v.state.doc.lineAt(from).text.trim() || doc.toString());
+      const fallbackText = isSel ? selectionText : (getParagraphAtPos(v, from) || doc.toString());
       return {
         hasSelection: isSel,
         selectionText,
         fallbackText,
         apply: (result, mode) => {
-          if (viewRef.current !== v || v.state.doc !== doc) return;
+          if (viewRef.current !== v || v.state.doc !== doc) return false;
           if (mode === "append-after") {
             const insertAt = isSel ? to : v.state.doc.lineAt(to).to;
             const sep = insertAt > 0 && v.state.sliceDoc(insertAt - 1, insertAt) !== "\n" ? "\n\n" : "\n";
@@ -208,6 +229,7 @@ function CodeMirrorContextMenuOverlay({
             });
           }
           v.focus();
+          return true;
         },
       };
     },
@@ -216,12 +238,27 @@ function CodeMirrorContextMenuOverlay({
   const aiSubmenu = buildEditorAISubmenu(cmAIAdapter, {
     presets: aiPromptPresets,
     inlineAI,
-    noteTitle: activeNote?.title,
-    noteContent: view?.state.doc.toString() ?? activeNote?.content,
-    noteFilename: activeNote?.path.split("/").pop(),
+    noteTitle: targetNote?.title,
+    noteContent: view?.state.doc.toString() ?? targetNote?.content,
+    noteFilename: targetNote?.path.split("/").pop(),
     addToast,
     removeToast,
   });
+
+  const pasteBoundPlainText = () => {
+    const v = viewRef.current;
+    if (!v) return;
+    const capturedDoc = v.state.doc;
+    const { from, to } = v.state.selection.main;
+    void navigator.clipboard.readText().then((text) => {
+      if (!text || viewRef.current !== v || v.state.doc !== capturedDoc) return;
+      v.dispatch({
+        changes: { from, to, insert: text },
+        selection: EditorSelection.cursor(from + text.length),
+      });
+      v.focus();
+    }).catch(() => { /* ignore */ });
+  };
 
   const spellItems = buildSpellSuggestionItems(ctxMenu.spell);
   const baseItems: MenuItemDef[] = [
@@ -296,7 +333,7 @@ function CodeMirrorContextMenuOverlay({
       label: "Insert",
       submenu: [
         { label: "Footnote", icon: <Bookmark size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "[^1]\n\n[^1]: "); } },
-        { label: "Template…", icon: <FilePlus2 size={ICON_SIZE} />, onClick: () => window.dispatchEvent(new CustomEvent("grimoire:insert-template")) },
+        { label: "Template…", icon: <FilePlus2 size={ICON_SIZE} />, onClick: () => window.dispatchEvent(new CustomEvent("grimoire:insert-template", { detail: { noteId: resolvedNoteId } })) },
         { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n| Column 1 | Column 2 |\n| --- | --- |\n| | |\n"); } },
         { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n> [!info] Note\n> \n"); } },
         { label: "Horizontal rule", icon: <Minus size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n---\n"); } },
@@ -346,25 +383,13 @@ function CodeMirrorContextMenuOverlay({
       label: "Paste",
       icon: <ClipboardPaste size={ICON_SIZE} />,
       shortcut: "Ctrl+V",
-      onClick: () => {
-        navigator.clipboard.readText().then((text) => {
-          const v = viewRef.current;
-          if (!v || !text) return;
-          insertCmText(v, text);
-        }).catch(() => { /* ignore */ });
-      },
+      onClick: pasteBoundPlainText,
     },
     {
       label: "Paste as plain text",
       icon: <ClipboardType size={ICON_SIZE} />,
       shortcut: "Ctrl+Shift+V",
-      onClick: () => {
-        navigator.clipboard.readText().then((text) => {
-          const v = viewRef.current;
-          if (!v || !text) return;
-          insertCmText(v, text);
-        }).catch(() => { /* ignore */ });
-      },
+      onClick: pasteBoundPlainText,
     },
     {
       label: "Select all",

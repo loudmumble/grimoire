@@ -12,7 +12,7 @@ export interface EditorAIAdapter {
     hasSelection: boolean;
     selectionText: string;
     fallbackText: string;
-    apply: (result: string, mode: "replace-or-insert" | "append-after") => void;
+    apply: (result: string, mode: "replace-or-insert" | "append-after") => boolean;
   } | null;
 }
 
@@ -54,8 +54,12 @@ async function runAIAction(
       addToast?.(`${label} returned empty output.`, "info", 2500);
       return;
     }
-    captured.apply(trimmed, mode);
-    addToast?.(`${label} complete`, "success", 2000);
+    const applied = captured.apply(trimmed, mode);
+    if (applied) {
+      addToast?.(`${label} complete`, "success", 2000);
+    } else {
+      addToast?.(`${label} was not applied because the note changed. Please retry.`, "info", 3500);
+    }
   } catch (err) {
     if (toastId !== undefined) removeToast?.(toastId);
     console.error(`AI ${label} error:`, err);
@@ -90,7 +94,7 @@ export function buildEditorAISubmenu(
         if (!instruction?.trim()) return;
         const targetText = captured.hasSelection ? captured.selectionText : captured.fallbackText;
         const processed = processTemplate(instruction.trim(), {
-          selection: captured.selectionText,
+          selection: targetText,
           title: noteTitle,
           content: noteContent,
           filename: noteFilename,
@@ -111,8 +115,12 @@ export function buildEditorAISubmenu(
             addToast?.("AI returned empty output.", "info", 2500);
             return;
           }
-          captured.apply(trimmed, "replace-or-insert");
-          addToast?.("Custom AI prompt complete", "success", 2000);
+          const applied = captured.apply(trimmed, "replace-or-insert");
+          if (applied) {
+            addToast?.("Custom AI prompt complete", "success", 2000);
+          } else {
+            addToast?.("Custom AI prompt was not applied because the note changed. Please retry.", "info", 3500);
+          }
         } catch (err) {
           if (toastId !== undefined) removeToast?.(toastId);
           console.error("Custom AI prompt error:", err);

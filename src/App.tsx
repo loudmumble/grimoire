@@ -1642,12 +1642,12 @@ function App() {
 
   // Insert a user-defined template (from the vault's "Templates" folder) at the
   // cursor in the active note, with its {{variables}} processed.
-  const insertTemplate = useCallback(async () => {
+  const insertTemplate = useCallback(async (requestedNoteId?: string) => {
     const state = useStore.getState();
     const vp = state.vaultPath;
     if (!vp) return;
-    const activeId = state.activeTabId ?? state.activeNoteId;
-    const note = state.notes.find((n) => n.id === activeId);
+    const targetId = requestedNoteId ?? state.activeTabId ?? state.activeNoteId;
+    const note = state.notes.find((n) => n.id === targetId);
     if (!note) { addToast?.("Open a note first to insert a template.", "info"); return; }
     if (state.readOnlyNoteIds.includes(note.id) || state.editorMode === "read") {
       addToast?.("Switch to Edit or Source mode to insert a template.", "info");
@@ -1671,11 +1671,21 @@ function App() {
       selection: capturedSel,
       content: liveBody,
     });
+    const after = useStore.getState();
+    if (after.vaultPath !== vp) return;
+    const currentActiveId = after.activeTabId ?? after.activeNoteId;
+    const stillValidTarget = requestedNoteId
+      ? currentActiveId === targetId || after.splitNoteId === targetId
+      : currentActiveId === targetId;
+    if (!stillValidTarget) return;
     await insertMarkdownAtCursor(processed, cursorOffset);
   }, [addToast, insertMarkdownAtCursor]);
 
   useEffect(() => {
-    const onInsertTemplate = () => { void insertTemplate(); };
+    const onInsertTemplate = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ noteId?: string }>).detail;
+      void insertTemplate(detail?.noteId);
+    };
     window.addEventListener("grimoire:insert-template", onInsertTemplate);
     return () => window.removeEventListener("grimoire:insert-template", onInsertTemplate);
   }, [insertTemplate]);

@@ -586,10 +586,10 @@ function insertMathBlock(): void {
   pmReplaceSelection("\n$$\n\n$$\n");
 }
 
-function buildInsertSubmenu(): MenuItemDef[] {
+function buildInsertSubmenu(noteId: string): MenuItemDef[] {
   return [
     { label: "Footnote", icon: <Bookmark size={ICON_SIZE} />, onClick: () => pmReplaceSelection("[^1]") },
-    { label: "Template…", icon: <FilePlus2 size={ICON_SIZE} />, onClick: () => window.dispatchEvent(new CustomEvent("grimoire:insert-template")) },
+    { label: "Template…", icon: <FilePlus2 size={ICON_SIZE} />, onClick: () => window.dispatchEvent(new CustomEvent("grimoire:insert-template", { detail: { noteId } })) },
     { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: insertTable },
     { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: insertCallout },
     { label: "Horizontal rule", icon: <Minus size={ICON_SIZE} />, onClick: insertHorizontalRule },
@@ -707,9 +707,16 @@ function buildTableSubmenu(): MenuItemDef[] | null {
     {
       label: "Delete row",
       icon: <Trash2 size={ICON_SIZE} />,
-      onClick: () => replaceTable((rows, rowIdx) => {
-        if (rows.length <= 2 && rowIdx === 0) return null;
-        if (rows.length <= 1) return null;
+      onClick: () => replaceTable((rows, rowIdx, _colIdx, schema) => {
+        // Milkdown GFM tables require 1 table_header_row + at least 1 table_row.
+        if (rows.length <= 2) return null;
+        if (rowIdx === 0) {
+          const { table_header_row, table_header } = schema.nodes;
+          if (!table_header_row || !table_header) return null;
+          const promotedCells: import("@milkdown/prose/model").Node[] = [];
+          rows[1].forEach((c) => promotedCells.push(table_header.create(c.attrs, c.content)));
+          return [table_header_row.create(rows[0].attrs, promotedCells), ...rows.slice(2)];
+        }
         return rows.filter((_, i) => i !== rowIdx);
       }),
     },
@@ -734,11 +741,12 @@ function buildTableSubmenu(): MenuItemDef[] | null {
   ];
 }
 
-function createProseMirrorAIAdapter(): EditorAIAdapter {
+function createProseMirrorAIAdapter(containerRef: React.RefObject<HTMLDivElement | null>): EditorAIAdapter {
   return {
     capture: () => {
       const view = getActiveEditorView();
       if (!view) return null;
+      if (containerRef.current && !containerRef.current.contains(view.dom)) return null;
       const { from, to, $from } = view.state.selection;
       const hasSelection = from !== to;
       const selectionText = hasSelection ? view.state.doc.textBetween(from, to, " ", " ") : "";
@@ -750,10 +758,11 @@ function createProseMirrorAIAdapter(): EditorAIAdapter {
         selectionText,
         fallbackText,
         apply: (result, mode) => {
-          if (getActiveEditorView() !== view) return;
-          if (view.state.doc !== capturedDoc) return;
+          if (getActiveEditorView() !== view) return false;
+          if (containerRef.current && !containerRef.current.contains(view.dom)) return false;
+          if (view.state.doc !== capturedDoc) return false;
           const size = view.state.doc.content.size;
-          if (from < 0 || to > size || from > to) return;
+          if (from < 0 || to > size || from > to) return false;
           if (mode === "append-after") {
             const insertPos = hasSelection ? to : Math.min($from.end(), size);
             view.dispatch(view.state.tr.insertText(` ${result}`, insertPos, insertPos));
@@ -763,6 +772,7 @@ function createProseMirrorAIAdapter(): EditorAIAdapter {
             view.dispatch(view.state.tr.insertText(result, from, from));
           }
           view.focus();
+          return true;
         },
       };
     },
@@ -820,6 +830,8 @@ function buildReadContextMenuItems(
 }
 
 function buildEditorContextMenuItems(
+  noteId: string,
+  containerRef: React.RefObject<HTMLDivElement | null>,
   linkUrl: string | null,
   aiSubmenu: MenuItemDef[] | undefined,
   vaultPathRef: React.MutableRefObject<string | null>,
@@ -886,7 +898,7 @@ function buildEditorContextMenuItems(
     { separator: true, label: "" },
     { label: "Paragraph", submenu: buildParagraphSubmenu() },
     { separator: true, label: "" },
-    { label: "Insert", submenu: buildInsertSubmenu() },
+    { label: "Insert", submenu: buildInsertSubmenu(noteId) },
     { separator: true, label: "" },
     {
       label: "Cut", icon: <Scissors size={ICON_SIZE} />, shortcut: "Ctrl+X", disabled: !hasSelection,
@@ -965,8 +977,18 @@ function buildEditorContextMenuItems(
     {
       label: "Paste as plain text", icon: <ClipboardType size={ICON_SIZE} />, shortcut: "Ctrl+Shift+V",
       onClick: () => {
-        navigator.clipboard.readText().then((text) => {
-          pmReplaceSelection(text);
+        const view = getActiveEditorView();
+        if (!view) return;
+        if (containerRef.current && !containerRef.current.contains(view.dom)) return;
+        const capturedDoc = view.state.doc;
+        const { from, to } = view.state.selection;
+        void navigator.clipboard.readText().then((text) => {
+          if (!text) return;
+          if (getActiveEditorView() !== view) return;
+          if (containerRef.current && !containerRef.current.contains(view.dom)) return;
+          if (view.state.doc !== capturedDoc) return;
+          view.dispatch(view.state.tr.insertText(text, from, to));
+          view.focus();
         }).catch((err) => {
           console.warn("Clipboard read failed:", err);
         });
@@ -1941,8 +1963,10 @@ export default function GrimoireEditor({
               const spellItems = buildSpellSuggestionItems(ctxMenu.spell);
               const currentNoteObj = notes.find((n) => n.id === noteId);
               const baseItems = buildEditorContextMenuItems(
+                noteId,
+                editorContainerRef,
                 ctxMenu.linkUrl,
-                buildEditorAISubmenu(createProseMirrorAIAdapter(), {
+                buildEditorAISubmenu(createProseMirrorAIAdapter(editorContainerRef), {
                   presets: aiPromptPresets,
                   inlineAI,
                   noteTitle: currentNoteObj?.title,

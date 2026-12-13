@@ -11,30 +11,20 @@ export function processTemplate(template: string, context: TemplateContext): str
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
 
-  let result = template;
+  const values: Record<string, string | undefined> = {
+    selection: context.selection,
+    title: context.title,
+    content: context.content,
+    filename: context.filename,
+    date,
+    time,
+    datetime: `${date} ${time}`,
+  };
 
-  if (context.selection !== undefined) {
-    const sel = context.selection;
-    result = result.replace(/\{\{selection\}\}/g, () => sel);
-  }
-  if (context.title !== undefined) {
-    const t = context.title;
-    result = result.replace(/\{\{title\}\}/g, () => t);
-  }
-  if (context.content !== undefined) {
-    const c = context.content;
-    result = result.replace(/\{\{content\}\}/g, () => c);
-  }
-  if (context.filename !== undefined) {
-    const f = context.filename;
-    result = result.replace(/\{\{filename\}\}/g, () => f);
-  }
-
-  result = result.replace(/\{\{date\}\}/g, () => date);
-  result = result.replace(/\{\{time\}\}/g, () => time);
-  result = result.replace(/\{\{datetime\}\}/g, () => `${date} ${time}`);
-
-  return result;
+  return template.replace(
+    /\{\{(selection|title|content|filename|date|time|datetime)\}\}/g,
+    (match, key: string) => (values[key] !== undefined ? values[key]! : match),
+  );
 }
 
 export const TEMPLATE_VARIABLES = [
