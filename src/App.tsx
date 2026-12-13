@@ -2898,7 +2898,11 @@ function App() {
                   await writeNote(vp, target.notePath, resolvedContent);
                 }
               };
-              if (choice === "theirs") {
+              if (choice === "mine") {
+                await writeResolved(target.localContent);
+                useStore.getState().forceSetNoteContent(target.noteId, target.localContent);
+                useStore.getState().markSaved(target.noteId);
+              } else if (choice === "theirs") {
                 await writeResolved(target.remoteContent);
                 useStore.getState().forceSetNoteContent(target.noteId, target.remoteContent);
                 useStore.getState().markSaved(target.noteId);
@@ -2946,12 +2950,28 @@ function App() {
                 const st = useStore.getState();
                 const target = st.notes.find((n) => n.path === relPath);
                 if (target) {
+                  const existingTimer = saveTimers.current.get(target.id);
+                  if (existingTimer) {
+                    clearTimeout(existingTimer);
+                    saveTimers.current.delete(target.id);
+                  }
                   st.forceSetNoteContent(target.id, restoredContent);
+                  st.setNoteMetaFromContent(target.id, restoredContent);
+                  st.markSaved(target.id);
                   st.bumpExternalVersion(target.id);
                 }
                 addToast(`Restored snapshot for ${relPath}`, "success", 2500);
               }}
               onRestoredTrash={(restoredPath) => {
+                const st = useStore.getState();
+                if (st.vaultPath) {
+                  void loadVault(st.vaultPath, st.detectAllExtensions, st.showHiddenFolders, st.showHiddenFiles)
+                    .then((loaded) => {
+                      useStore.getState().setNotes(loaded.notes);
+                      useStore.getState().setFolders(loaded.folders);
+                    })
+                    .catch(() => { /* best-effort */ });
+                }
                 addToast(`Restored ${restoredPath} from Trash`, "success", 2500);
               }}
             />

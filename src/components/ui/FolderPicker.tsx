@@ -93,7 +93,7 @@ function FolderPicker({
 
   const allFolders = useMemo(() => {
     const excludeSet = new Set([...excludePaths, currentPath].filter(Boolean));
-    const filtered = folders.filter((f) => !excludeSet.has(f));
+    const filtered = folders.filter((f) => f !== "" && !excludeSet.has(f));
     return ["", ...filtered];
   }, [folders, excludePaths, currentPath]);
 

@@ -117,19 +117,24 @@ export default function ConflictCleanup({ onClose }: { onClose: () => void }) {
     if (!vaultPath || selectedCount === 0) return;
     setBusy(true);
     const targets = entries.filter((e) => e.selected);
-    let deleted = 0;
+    const deletedPaths = new Set<string>();
     for (const e of targets) {
       try {
         await deleteNoteFile(vaultPath, e.path);
         deleteNote(e.path);
-        deleted++;
+        deletedPaths.add(e.path);
       } catch (err) {
         console.error(`Failed to delete conflict file ${e.path}:`, err);
       }
     }
-    setEntries((es) => es.filter((e) => !e.selected || !targets.includes(e)));
+    setEntries((es) => es.filter((e) => !deletedPaths.has(e.path)));
     setBusy(false);
-    setResult(`Removed ${deleted} conflict file${deleted === 1 ? "" : "s"}.`);
+    const failed = targets.length - deletedPaths.size;
+    setResult(
+      failed > 0
+        ? `Removed ${deletedPaths.size} file${deletedPaths.size === 1 ? "" : "s"} (${failed} failed).`
+        : `Removed ${deletedPaths.size} conflict file${deletedPaths.size === 1 ? "" : "s"}.`,
+    );
   };
 
   const preview = (path: string) => { openNoteRespectingSetting(path); onClose(); };

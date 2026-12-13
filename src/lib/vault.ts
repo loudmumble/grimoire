@@ -39,6 +39,15 @@ export async function writeNote(vaultPath: string, relativePath: string, content
 }
 
 export async function deleteNoteFile(vaultPath: string, relativePath: string): Promise<void> {
+  const { getBridge } = await import("@/lib/bridge");
+  if (!getBridge().isMobile) {
+    try {
+      await invoke("trash:move", { vault: vaultPath, path: relativePath });
+      return;
+    } catch {
+      // Fallback to direct delete if trash:move is unavailable
+    }
+  }
   return invoke("delete_file", { vault: vaultPath, path: relativePath });
 }
 

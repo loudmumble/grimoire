@@ -43,7 +43,6 @@ export default function TabBar({ onNewNote, onOpenInNewWindow, onExportPdf }: Ta
     rightSidebarTab,
     setRightSidebarTab,
     lastRightSidebarTab,
-    setShowPreview,
     newTabBehavior,
   } = useStore(useShallow((s) => ({
     notes: s.notes,
@@ -65,7 +64,6 @@ export default function TabBar({ onNewNote, onOpenInNewWindow, onExportPdf }: Ta
     rightSidebarTab: s.rightSidebarTab,
     setRightSidebarTab: s.setRightSidebarTab,
     lastRightSidebarTab: s.lastRightSidebarTab,
-    setShowPreview: s.setShowPreview,
     newTabBehavior: s.newTabBehavior,
   })));
 
@@ -130,7 +128,7 @@ export default function TabBar({ onNewNote, onOpenInNewWindow, onExportPdf }: Ta
         { label: "", separator: true },
         {
           label: "Split right",
-          onClick: () => { setActiveTab(noteId); setShowPreview(true); },
+          onClick: () => { useStore.getState().setSplitNoteId(noteId); },
         },
         {
           label: "Open in new window",
@@ -175,11 +173,19 @@ export default function TabBar({ onNewNote, onOpenInNewWindow, onExportPdf }: Ta
               const filename = note.path.split("/").pop() || note.path;
               const newPath = target ? `${target}/${filename}` : filename;
               if (newPath !== note.path) {
-                await invoke("move_file", { vault: vaultPath, oldPath: note.path, newPath });
-                renameNote(noteId, newPath, note.title, newPath);
+                const exists = useStore.getState().notes.some((n) => n.path.toLowerCase() === newPath.toLowerCase());
+                if (exists) {
+                  await appAlert(`A file named "${newPath}" already exists.`);
+                  return;
+                }
+                const { failed } = await renameNoteAndLinks(vaultPath, note, newPath, note.title);
+                if (failed.length > 0) {
+                  await appAlert(`Moved, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
+                }
               }
             } catch (err) {
               console.error("Move file error:", err);
+              await appAlert(`Couldn't move "${note.title}": ${err instanceof Error ? err.message : String(err)}`);
             }
           },
         },
@@ -243,7 +249,6 @@ export default function TabBar({ onNewNote, onOpenInNewWindow, onExportPdf }: Ta
       pinTab,
       onOpenInNewWindow,
       setActiveTab,
-      setShowPreview,
       toggleStar,
       renameNote,
       deleteNote,
