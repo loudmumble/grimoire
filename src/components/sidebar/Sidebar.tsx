@@ -9,14 +9,17 @@ import {
   File, FileCode, FileJson, FileImage, FileVideo, FileAudio,
   FileArchive, FileSpreadsheet, FileType, Presentation,
   StickyNote, Terminal, Braces, Globe, Database, Cog, Clock,
+  LayoutDashboard,
 } from "lucide-react";
 import { useStore, Note } from "@/store";
 import { computeNoteHealth, HEALTH_COLORS, HEALTH_LABELS } from "@/lib/noteHealth";
 import { useShallow } from "zustand/react/shallow";
 import { deleteNoteFile, renameNoteFile, createFolder, writeNote, loadVault } from "@/lib/vault";
+import { buildNoteFileMenu } from "@/components/menus/noteMenus";
+import { isMobilePlatform, createCanvasInFolder } from "@/lib/noteActions";
 import { buildRenamedPath } from "@/lib/fileTypes";
 import { sortNotes, type SortOrder } from "@/lib/sort";
-import { getLiveNoteContent, renameNoteAndLinks } from "@/lib/liveContent";
+import { getLiveNoteContent, renameNoteAndLinks, linkRepairWarning } from "@/lib/liveContent";
 import { parseFrontmatterProps, serialiseFrontmatterProps } from "@/lib/frontmatter";
 import ContextMenu, { MenuItemDef } from "@/components/ContextMenu";
 import { appPrompt, appConfirm, appAlert } from "@/components/ui/AppDialog";
@@ -274,6 +277,12 @@ const FolderHeaderRow = React.memo(function FolderHeaderRow({
         icon: <FileText size={14} />,
         onClick: () => onNewNoteInFolder(folderPath),
       },
+      {
+        id: "folder.new-canvas",
+        label: "New canvas",
+        icon: <LayoutDashboard size={14} />,
+        onClick: () => { void createCanvasInFolder(folderPath); },
+      },
       { label: "", separator: true },
       {
         label: "Make a copy", icon: <Copy size={14} />, onClick: async () => {
@@ -351,6 +360,7 @@ const FolderHeaderRow = React.memo(function FolderHeaderRow({
       {
         label: "Show in system explorer",
         icon: <ExternalLink size={14} />,
+        hidden: isMobilePlatform(),
         onClick: () => {
           if (!vaultPath) return;
           invoke("show_in_explorer", { path: vaultPath + "/" + folderPath }).catch(console.error);
@@ -857,9 +867,9 @@ const FolderTree = React.memo(function FolderTree({
 // ─── NoteItem ─────────────────────────────────────────────────────────────────
 
 const NoteItem = React.memo(function NoteItem({
-  note, active, unsaved, onClick, onRename, onDelete, onMove, folders,
+  note, active, unsaved, onClick, onRename, folders,
   selectable, selected, onToggleSelect,
-  vaultPath, isStarred, onToggleStar, onOpenTab, onMakeCopy, onOpenInNewWindow,
+  vaultPath, isStarred, onMakeCopy,
   draggableId, dragIds, setDragIds,
   autoRename, onRenameCommitted,
   selectionCount,
@@ -867,18 +877,13 @@ const NoteItem = React.memo(function NoteItem({
   note: Note; active: boolean; unsaved: boolean;
   onClick: (e: React.MouseEvent) => void;
   onRename?: (note: Note, newTitle: string) => void;
-  onDelete?: (note: Note) => void;
-  onMove?: (note: Note, targetFolder: string) => void;
   folders?: string[];
   selectable?: boolean;
   selected?: boolean;
   onToggleSelect?: (id: string, shiftKey?: boolean) => void;
   vaultPath: string | null;
   isStarred: boolean;
-  onToggleStar: (id: string) => void;
-  onOpenTab: (id: string) => void;
   onMakeCopy: (note: Note) => void;
-  onOpenInNewWindow?: (noteId: string) => void;
   draggableId?: string;
   dragIds?: Set<string>;
   setDragIds?: React.Dispatch<React.SetStateAction<Set<string>>>;
@@ -927,100 +932,29 @@ const NoteItem = React.memo(function NoteItem({
   }, []);
 
   const buildContextItems = useCallback((): MenuItemDef[] => {
-    return [
-      {
-        label: "Open in new tab",
-        icon: <FileText size={14} />,
-        onClick: () => onOpenTab(note.id),
+    // Shared with the tab bar, the note menu and the editor menus
+    // (components/menus/noteMenus.tsx) so every menu offers the same actions.
+    const gitItems: MenuItemDef[] = vaultPath
+      ? [
+          { id: "git.stage", label: "Git: Stage", icon: <GitBranch size={14} />, onClick: () => { invoke("git_stage", { vault: vaultPath, filePath: note.path }).catch(console.error); } },
+          { id: "git.unstage", label: "Git: Unstage", icon: <GitBranch size={14} />, onClick: () => { invoke("git_unstage", { vault: vaultPath, filePath: note.path }).catch(console.error); } },
+          { id: "git.ignore", label: "Git: Add to .gitignore", icon: <GitBranch size={14} />, onClick: () => { invoke("git_add_to_gitignore", { vault: vaultPath, pattern: note.path }).catch(console.error); } },
+        ]
+      : [];
+    return buildNoteFileMenu({
+      surface: "explorer",
+      note,
+      mobile: isMobilePlatform(),
+      starred: isStarred,
+      folders,
+      gitItems,
+      onMakeCopy: () => onMakeCopy(note),
+      onRenameInline: () => {
+        setRenameDraft(note.title || "Untitled");
+        setRenaming(true);
       },
-      // Opens the note in the read-only reference pane beside the editor.
-      { label: "Open to the right", icon: <FileText size={14} />, onClick: () => useStore.getState().setSplitNoteId(note.id) },
-      { label: "Open in new window", icon: <ExternalLink size={14} />, disabled: !onOpenInNewWindow, onClick: () => onOpenInNewWindow?.(note.id) },
-      { label: "", separator: true },
-      {
-        label: "Make a copy",
-        icon: <Copy size={14} />,
-        onClick: () => onMakeCopy(note),
-      },
-      {
-        label: "Move file to...",
-        icon: <FolderInput size={14} />,
-        onClick: async () => {
-          const target = await openFolderPicker({
-            title: `Move "${note.title}" to...`,
-            folders: folders ?? [],
-            currentPath: note.path.includes("/") ? note.path.substring(0, note.path.lastIndexOf("/")) : "",
-          });
-          if (target !== null) {
-            onMove?.(note, target);
-          }
-        },
-      },
-      {
-        label: isStarred ? "Unbookmark" : "Bookmark",
-        icon: <Bookmark size={14} />,
-        onClick: () => onToggleStar(note.id),
-      },
-      { label: "", separator: true },
-      {
-        label: "Git: Stage",
-        icon: <GitBranch size={14} />,
-        onClick: () => {
-          if (!vaultPath) return;
-          invoke("git_stage", { vault: vaultPath, filePath: note.path }).catch(console.error);
-        },
-      },
-      {
-        label: "Git: Unstage",
-        icon: <GitBranch size={14} />,
-        onClick: () => {
-          if (!vaultPath) return;
-          invoke("git_unstage", { vault: vaultPath, filePath: note.path }).catch(console.error);
-        },
-      },
-      {
-        label: "Git: Add to .gitignore",
-        icon: <GitBranch size={14} />,
-        onClick: () => {
-          if (!vaultPath) return;
-          invoke("git_add_to_gitignore", { vault: vaultPath, pattern: note.path }).catch(console.error);
-        },
-      },
-      { label: "", separator: true },
-      {
-        label: "Copy path",
-        icon: <ClipboardCopy size={14} />,
-        onClick: () => { navigator.clipboard.writeText(note.path); },
-      },
-      {
-        label: "Show in system explorer",
-        icon: <ExternalLink size={14} />,
-        onClick: () => {
-          if (!vaultPath) return;
-          invoke("show_in_explorer", { path: vaultPath + "/" + note.path }).catch(console.error);
-        },
-      },
-      { label: "", separator: true },
-      {
-        label: "Rename...",
-        icon: <Pencil size={14} />,
-        onClick: () => {
-          setRenameDraft(note.title || "Untitled");
-          setRenaming(true);
-        },
-      },
-      {
-        label: "Delete",
-        icon: <Trash2 size={14} />,
-        destructive: true,
-        onClick: async () => {
-          if (await appConfirm(`Delete "${note.title}"?`)) {
-            onDelete?.(note);
-          }
-        },
-      },
-    ];
-  }, [note, folders, isStarred, vaultPath, onMove, onOpenTab, onMakeCopy, onToggleStar, onDelete, onOpenInNewWindow]);
+    });
+  }, [note, folders, isStarred, vaultPath, onMakeCopy]);
 
   if (renaming) {
     return (
@@ -1229,10 +1163,10 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
     notes, activeNoteId, sidebarCollapsed, setSidebarCollapsed,
     sidebarWidth, vaultName, searchQuery, setSearchQuery,
     unsavedNoteIds,
-    starredNoteIds, toggleStar,
-    vaultPath, deleteNote, addNote,
+    starredNoteIds,
+    vaultPath, addNote,
     bulkDeleteNotes, bulkAddTag, bulkMoveNotes,
-    openNoteRespectingSetting, openTab, activeTabId,
+    openNoteRespectingSetting, activeTabId,
     openInNewWindowByDefault,
     sortOrder,
     ensureFoldersExpanded,
@@ -1255,16 +1189,13 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
     setSearchQuery: s.setSearchQuery,
     unsavedNoteIds: s.unsavedNoteIds,
     starredNoteIds: s.starredNoteIds,
-    toggleStar: s.toggleStar,
     vaultPath: s.vaultPath,
-    deleteNote: s.deleteNote,
     renameNote: s.renameNote,
     addNote: s.addNote,
     bulkDeleteNotes: s.bulkDeleteNotes,
     bulkAddTag: s.bulkAddTag,
     bulkMoveNotes: s.bulkMoveNotes,
     openNoteRespectingSetting: s.openNoteRespectingSetting,
-    openTab: s.openTab,
     activeTabId: s.activeTabId,
     openInNewWindowByDefault: s.openInNewWindowByDefault,
     sortOrder: s.sortOrder,
@@ -1584,12 +1515,6 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
     }
   }, [view, sortedFiltered, tree, visibleNotes]);
 
-  async function handleDelete(note: Note) {
-    if (!vaultPath) return;
-    await deleteNoteFile(vaultPath, note.path).catch(console.error);
-    deleteNote(note.id);
-  }
-
   async function handleRename(note: Note, newTitle: string) {
     if (!vaultPath) return;
     const newPath = buildRenamedPath(note.path, newTitle);
@@ -1599,30 +1524,11 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
       return;
     }
     try {
-      const { failed } = await renameNoteAndLinks(vaultPath, note, newPath, newTitle);
-      if (failed.length > 0) await appAlert(`Renamed, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
+      const warning = linkRepairWarning("Renamed", await renameNoteAndLinks(vaultPath, note, newPath, newTitle));
+      if (warning) await appAlert(warning);
     } catch (err) {
       console.error("Failed to rename note:", err);
       await appAlert(`Couldn't rename "${note.title}": ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  async function handleMove(note: Note, targetFolder: string) {
-    if (!vaultPath) return;
-    const filename = note.path.split("/").pop()!;
-    const newPath = targetFolder ? `${targetFolder}/${filename}` : filename;
-    if (newPath === note.path) return;
-    const collision = notes.some((n) => n.path.toLowerCase() === newPath.toLowerCase());
-    if (collision) {
-      await appAlert(`A file named "${newPath}" already exists.`);
-      return;
-    }
-    try {
-      const { failed } = await renameNoteAndLinks(vaultPath, note, newPath, note.title);
-      if (failed.length > 0) await appAlert(`Moved, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
-    } catch (err) {
-      console.error("Failed to move note:", err);
-      await appAlert(`Couldn't move "${note.title}": ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1730,22 +1636,13 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
       }
     },
     onRename: handleRename,
-    onDelete: handleDelete,
-    onMove: handleMove,
     folders: allFolders,
     selectable: true,
     selected: selectedIds.has(note.id),
     onToggleSelect: toggleSelect,
     vaultPath,
     isStarred: starredNoteIds.includes(note.id),
-    onToggleStar: toggleStar,
-    // Explicit "Open in new tab" context action must ALWAYS open a new tab,
-    // regardless of the openNotesInNewTab setting (that setting governs plain
-    // clicks). Wiring this to openNoteRespectingSetting made it reuse the
-    // current tab when the setting was OFF — the opposite of what the menu says.
-    onOpenTab: openTab,
     onMakeCopy: handleMakeCopy,
-    onOpenInNewWindow,
     draggableId: note.id,
     setDragIds,
     selectionCount: selectedIds.size,

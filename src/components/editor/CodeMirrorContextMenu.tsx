@@ -7,6 +7,9 @@ import { buildEditorAISubmenu, type EditorAIAdapter } from "./editorAIActions";
 import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { useToast } from "@/components/ui/Toast";
+import { buildLinkMenu, buildEditorFileItems, type LinkAtPointer } from "@/components/menus/noteMenus";
+import { isMobilePlatform } from "@/lib/noteActions";
+import { linkAtOffset } from "@/lib/linkAtOffset";
 import {
   Bold, Italic, Strikethrough, Highlighter, Code, Sigma, MessageSquareOff,
   RemoveFormatting, List, ListOrdered, ListChecks, Heading1, Heading2, Heading3,
@@ -22,6 +25,16 @@ export interface CmContextMenuState {
   x: number;
   y: number;
   spell: SpellContext | null;
+  link: LinkAtPointer | null;
+}
+
+/** The wikilink or URL under the pointer in the CodeMirror document. */
+function linkAtCoords(view: EditorView | null, x: number, y: number): LinkAtPointer | null {
+  if (!view) return null;
+  const pos = view.posAtCoords({ x, y });
+  if (pos == null) return null;
+  const line = view.state.doc.lineAt(pos);
+  return linkAtOffset(line.text, pos - line.from);
 }
 
 function wrapCmSelection(view: EditorView, open: string, close = open): void {
@@ -142,15 +155,16 @@ function getParagraphAtPos(view: EditorView, pos: number): string {
   return doc.sliceString(from, to).trim();
 }
 
-export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | null>, noteId?: string) {
+/** `vim`: the menu belongs to the Vim editor, whose own / search replaces Find. */
+export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | null>, noteId?: string, opts?: { vim?: boolean }) {
   const [ctxMenu, setCtxMenu] = useState<CmContextMenuState | null>(null);
 
   const onContextMenu = useCallback((e: React.MouseEvent) => {
     // Do NOT preventDefault — Electron's webContents "context-menu" event
     // provides spellcheck suggestions via IPC a tick later.
     e.stopPropagation();
-    setCtxMenu({ x: e.clientX, y: e.clientY, spell: null });
-  }, []);
+    setCtxMenu({ x: e.clientX, y: e.clientY, spell: null, link: linkAtCoords(viewRef.current, e.clientX, e.clientY) });
+  }, [viewRef]);
 
   useEffect(() => {
     const unsub = window.electronAPI?.on("editor:spellcheck-context", (...args: unknown[]) => {
@@ -168,6 +182,7 @@ export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | n
       ctxMenu={ctxMenu}
       viewRef={viewRef}
       noteId={noteId}
+      vim={Boolean(opts?.vim)}
       onClose={close}
     />
   ) : null;
@@ -179,18 +194,23 @@ function CodeMirrorContextMenuOverlay({
   ctxMenu,
   viewRef,
   noteId,
+  vim,
   onClose,
 }: {
   ctxMenu: CmContextMenuState;
   viewRef: React.RefObject<EditorView | null>;
   noteId?: string;
+  vim: boolean;
   onClose: () => void;
 }) {
-  const { aiPromptPresets, inlineAI, notes, activeNoteId } = useStore(useShallow((s) => ({
+  const { aiPromptPresets, inlineAI, notes, activeNoteId, starredNoteIds, editorMode, readOnlyNoteIds } = useStore(useShallow((s) => ({
     aiPromptPresets: s.aiPromptPresets,
     inlineAI: s.inlineAI,
     notes: s.notes,
     activeNoteId: s.activeTabId ?? s.activeNoteId,
+    starredNoteIds: s.starredNoteIds,
+    editorMode: s.editorMode,
+    readOnlyNoteIds: s.readOnlyNoteIds,
   })));
   const { addToast, removeToast } = useToast();
 
@@ -261,7 +281,23 @@ function CodeMirrorContextMenuOverlay({
   };
 
   const spellItems = buildSpellSuggestionItems(ctxMenu.spell);
+  const mobile = isMobilePlatform();
+  const linkItems = buildLinkMenu(ctxMenu.link, notes, mobile);
+  const fileItems = targetNote
+    ? buildEditorFileItems({
+        surface: "editor",
+        note: targetNote,
+        mobile,
+        starred: starredNoteIds.includes(targetNote.id),
+        editorMode,
+        // The editor that owns the menu decides: Source mode, and Edit mode on a
+        // very large note, both use SourceEditor even with Vim on.
+        vimActive: vim,
+        locked: readOnlyNoteIds.includes(targetNote.id),
+      })
+    : [];
   const baseItems: MenuItemDef[] = [
+    ...linkItems,
     {
       label: "AI Agent",
       icon: <Wand2 size={ICON_SIZE} />,
@@ -402,6 +438,7 @@ function CodeMirrorContextMenuOverlay({
         v.focus();
       },
     },
+    ...fileItems,
   ];
 
   const items = spellItems.length

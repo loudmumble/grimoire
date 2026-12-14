@@ -73,27 +73,38 @@ export function applyNoteContentChange(noteId: string, content: string): void {
 }
 
 /**
- * Rename a note on disk, rewrite wikilinks to it across the vault from each
- * note's LIVE text, and update the store. Throws (and changes nothing in the
- * store) if the file rename itself fails. Returns paths whose links could not
- * be rewritten so the caller can warn the user.
+ * Rename a note on disk, update the store as soon as the file has moved, then
+ * rewrite wikilinks to it across the vault from each note's LIVE text.
+ * Throws (and changes nothing) if the file rename itself fails. Returns paths
+ * whose links could not be rewritten, and `linkScanError` if the vault could
+ * not be searched for links at all, so the caller can warn the user.
  */
 export async function renameNoteAndLinks(
   vaultPath: string,
   note: Note,
   newPath: string,
   newTitle: string,
-): Promise<{ failed: string[] }> {
+): Promise<{ failed: string[]; linkScanError?: string }> {
   const { renameNoteWithLinkUpdate } = await import("@/lib/vault");
   const s = useStore.getState();
-  const result = await renameNoteWithLinkUpdate(
+  return renameNoteWithLinkUpdate(
     vaultPath, note.path, newPath, note.title, newTitle,
     s.notes, s.autoUpdateLinks,
     applyNoteContentChange,
     (n) => getLiveNoteContent(vaultPath, n),
+    () => useStore.getState().renameNote(note.id, newPath, newTitle, newPath),
   );
-  useStore.getState().renameNote(note.id, newPath, newTitle, newPath);
-  return result;
+}
+
+/** The warning to show after a rename/move whose link repair was incomplete, or null. */
+export function linkRepairWarning(verb: "Renamed" | "Moved", r: { failed: string[]; linkScanError?: string }): string | null {
+  if (r.linkScanError) {
+    return `${verb}, but links to it could not be updated because the vault couldn't be searched (${r.linkScanError}). Notes that link to the old name still point to it.`;
+  }
+  if (r.failed.length > 0) {
+    return `${verb}, but links in ${r.failed.length} note(s) could not be updated:\n${r.failed.join("\n")}`;
+  }
+  return null;
 }
 
 /**

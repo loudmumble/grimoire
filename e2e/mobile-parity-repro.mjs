@@ -38,7 +38,9 @@ await new Promise((resolve, reject) => {
   preview.on("exit", () => reject(new Error("vite preview exited")));
 });
 
-const browser = await chromium.launch();
+// PW_CHROMIUM_PATH lets machines with a preinstalled Chromium skip the
+// Playwright browser download.
+const browser = await chromium.launch(process.env.PW_CHROMIUM_PATH ? { executablePath: process.env.PW_CHROMIUM_PATH } : {});
 const ctx = await browser.newContext({
   viewport: { width: 400, height: 800 },
   hasTouch: true,

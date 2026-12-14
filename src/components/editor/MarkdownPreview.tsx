@@ -19,6 +19,7 @@ import { parseWikilinkTarget, resolveHeadingSection, resolveBlockById } from "@/
 import { isHtmlFenceLanguage, createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
 import { isHtmlFile } from "@/lib/fileTypes";
 import { toggleNoteTask } from "@/lib/taskToggle";
+import { materializeReadingBlankLines } from "@/lib/readingBlankLines";
 
 function escapeAttr(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -247,6 +248,9 @@ function buildHtml(
 
   // Render math on the non-code content
   processed = renderMath(processed);
+
+  // Show extra blank lines the way Edit mode does (one empty paragraph each).
+  processed = materializeReadingBlankLines(processed);
 
   // Process ==highlight== marks (before restoring code blocks so code content is protected)
   processed = processed.replace(/==([\s\S]*?)==/g, '<mark class="grimoire-highlight">$1</mark>');
@@ -924,15 +928,12 @@ export default function MarkdownPreview({ noteId, content, onWikilinkClick }: Ma
       style={{ flex: 1, background: "var(--bg)", minHeight: 0 }}
       onClick={handleClick}
     >
-      <div style={{
-        padding: "24px var(--editor-padding, 32px)",
-        maxWidth: readableLineLength ? "var(--readable-max-width, 700px)" : "none",
-        margin: "0 auto",
-        color: "var(--text)",
-        fontFamily: "var(--editor-font-family, 'Inter', system-ui, sans-serif)",
-        fontSize: "var(--editor-font-size, 15px)",
-        lineHeight: "var(--editor-line-height, 1.75)",
-      }}>
+      {/* Same box as the editor's .grimoire-prose (padding, width, font) so
+          Reading mode lines up with Edit mode; see .grimoire-reading-view. */}
+      <div
+        className="grimoire-reading-view"
+        style={{ maxWidth: readableLineLength ? "var(--readable-max-width, 700px)" : "none" }}
+      >
         {segments.map((seg, i) =>
           seg.type === "query" ? (
             <QueryBlock key={i} query={seg.content} lang={seg.lang} onNoteClick={(id) => useStore.getState().openNoteRespectingSetting(id)} />

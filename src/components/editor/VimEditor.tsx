@@ -256,7 +256,7 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
     [openNoteRespectingSetting]
   );
 
-  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef, noteId);
+  const { onContextMenu, menuElement } = useCodeMirrorContextMenu(viewRef, noteId, { vim: true });
 
   return (
     <div style={{ display: "flex", height: "100%", overflow: "hidden", overflowX: "clip" }}>

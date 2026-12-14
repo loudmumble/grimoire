@@ -24,6 +24,8 @@ import MarkdownPreview from "./MarkdownPreview";
 const VimEditor = React.lazy(() => import("./VimEditor"));
 const SourceEditor = React.lazy(() => import("./SourceEditor"));
 import { wikilinkPlugin } from "./wikilinkPlugin";
+import { buildLinkMenu, buildEditorFileItems, linkFromElement, type LinkAtPointer } from "@/components/menus/noteMenus";
+import { isMobilePlatform } from "@/lib/noteActions";
 import { makeImageEmbedPlugin } from "./imageEmbedPlugin";
 import { makeWikilinkAutocompletePlugin } from "./wikilinkAutocomplete";
 import { makeCalloutsPlugin } from "./calloutsPlugin";
@@ -60,6 +62,7 @@ import {
   unregisterMarkdownGetter,
   registerEditorViewForNote,
   unregisterEditorViewForNote,
+  getEditorViewForNote,
 } from "./editorViewRef";
 import { cleanContent } from "@/lib/cleanContent";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
@@ -788,20 +791,14 @@ function createProseMirrorAIAdapter(containerRef: React.RefObject<HTMLDivElement
 }
 
 function buildReadContextMenuItems(
-  linkUrl: string | null,
+  linkItems: MenuItemDef[],
   selectedText: string,
   containerEl: HTMLElement | null,
   canSwitchToEdit: boolean,
-  onSwitchToEdit?: () => void,
+  onSwitchToEdit: (() => void) | undefined,
+  fileItems: MenuItemDef[],
 ): MenuItemDef[] {
-  const items: MenuItemDef[] = [];
-  if (linkUrl?.startsWith("http")) {
-    items.push(
-      { label: "Open in browser", icon: <ExternalLink size={ICON_SIZE} />, onClick: () => window.open(linkUrl, "_blank") },
-      { label: "Copy link URL", icon: <Link size={ICON_SIZE} />, onClick: () => { navigator.clipboard.writeText(linkUrl).catch(() => { /* ignore */ }); } },
-      { separator: true, label: "" },
-    );
-  }
+  const items: MenuItemDef[] = [...linkItems];
   items.push(
     {
       label: "Copy",
@@ -831,31 +828,25 @@ function buildReadContextMenuItems(
   if (canSwitchToEdit && onSwitchToEdit) {
     items.push(
       { separator: true, label: "" },
-      { label: "Switch to Edit mode", icon: <PenLine size={ICON_SIZE} />, onClick: onSwitchToEdit },
+      { id: "reading.switch-to-edit", label: "Switch to Edit mode", icon: <PenLine size={ICON_SIZE} />, onClick: onSwitchToEdit },
     );
   }
-  return items;
+  return [...items, ...fileItems];
 }
 
 function buildEditorContextMenuItems(
   noteId: string,
   containerRef: React.RefObject<HTMLDivElement | null>,
-  linkUrl: string | null,
+  linkItems: MenuItemDef[],
   aiSubmenu: MenuItemDef[] | undefined,
   vaultPathRef: React.MutableRefObject<string | null>,
-  attachmentFolderRef: React.MutableRefObject<string>
+  attachmentFolderRef: React.MutableRefObject<string>,
+  fileItems: MenuItemDef[],
 ): MenuItemDef[] {
   const activeView = getActiveEditorView();
   const hasSelection = Boolean(activeView && activeView.state.selection.from !== activeView.state.selection.to);
   const tableSubmenu = buildTableSubmenu();
 
-  const linkItems: MenuItemDef[] = linkUrl?.startsWith("http")
-    ? [
-        { label: "Open in browser", icon: <ExternalLink size={ICON_SIZE} />, onClick: () => window.open(linkUrl, "_blank") },
-        { label: "Copy link URL", icon: <Link size={ICON_SIZE} />, onClick: () => { navigator.clipboard.writeText(linkUrl).catch(() => { /* ignore */ }); } },
-        { separator: true, label: "" },
-      ]
-    : [];
   const aiItems: MenuItemDef[] = aiSubmenu && aiSubmenu.length > 0
     ? [{ label: "AI Agent", icon: <Wand2 size={ICON_SIZE} />, submenu: aiSubmenu }, { separator: true, label: "" }]
     : [];
@@ -1013,6 +1004,7 @@ function buildEditorContextMenuItems(
         view.focus();
       },
     },
+    ...fileItems,
   ];
 }
 
@@ -1360,7 +1352,7 @@ export default function GrimoireEditor({
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
-    linkUrl: string | null;
+    link: LinkAtPointer | null;
     spell: SpellContext | null;
     surface: "edit" | "read";
     selectedText: string;
@@ -1372,11 +1364,14 @@ export default function GrimoireEditor({
   const readingContainerRef = useRef<HTMLDivElement>(null);
   const milkdownScrollRef = useRef<HTMLDivElement>(null);
 
-  // Ctrl+F / Ctrl+H opens FindBar in all modes except vim (which has its own / search).
+  // Ctrl+F / Ctrl+H opens FindBar in every editor except the Vim editor (which
+  // has its own / search). Vim only takes over Edit mode: with Vim on, Source and
+  // Reading still use the FindBar, matching the menus' `vimActive` rule.
   // In source mode, searchKeymap is intentionally absent from SourceEditor so
   // this window listener is the sole Ctrl+F/H handler — no duplicate panels.
+  const vimEditorActive = vimMode && !isReadOnly && !isSourceMode;
   useEffect(() => {
-    if (vimMode) return;
+    if (vimEditorActive) return;
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "f" || e.key === "h")) {
         e.preventDefault();
@@ -1395,7 +1390,7 @@ export default function GrimoireEditor({
       window.removeEventListener("keydown", handler);
       window.removeEventListener("grimoire:open-findbar", openHandler);
     };
-  }, [vimMode]);
+  }, [vimEditorActive]);
 
   useEffect(() => { fmRef.current = fm; }, [fm]);
   useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
@@ -1440,6 +1435,9 @@ export default function GrimoireEditor({
       if (cancelled || line == null || nid !== noteId) return;
 
       if (isReadOnly) {
+        // Keep the jump until the note text has loaded (a new window or tab can
+        // mount Reading mode first); this effect re-runs when `content` arrives.
+        if (!content) return;
         const container = readingContainerRef.current;
         if (!container) {
           if (retries++ < 20) requestAnimationFrame(attemptScroll);
@@ -1461,7 +1459,9 @@ export default function GrimoireEditor({
         return;
       }
 
-      const view = getActiveEditorView();
+      // This editor's own view: with a split pane open, the globally active view
+      // can be the OTHER pane, which must not consume (or scroll for) this jump.
+      const view = getEditorViewForNote(noteId);
       if (!view) {
         // Editor not ready yet — retry on next frame
         if (retries++ < 20) requestAnimationFrame(attemptScroll);
@@ -1527,6 +1527,16 @@ export default function GrimoireEditor({
         tr.scrollIntoView();
         view.dispatch(tr);
         view.focus();
+        // ProseMirror's scrollIntoView doesn't always reach this editor's own
+        // scroller (seen in the split pane). Make sure the target is on screen.
+        const scroller = milkdownScrollRef.current;
+        if (scroller) {
+          const box = scroller.getBoundingClientRect();
+          const top = view.coordsAtPos(pos).top;
+          if (top < box.top || top > box.bottom - 40) {
+            scroller.scrollTop += top - box.top - 40;
+          }
+        }
       }
     }
     attemptScroll();
@@ -1753,12 +1763,10 @@ export default function GrimoireEditor({
       // Electron has no built-in context menu, so nothing native appears anyway;
       // spellcheck suggestions are merged in below via the IPC listener.
       e.stopPropagation();
-      const el = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
-      const linkUrl = el?.getAttribute("href") || null;
       setCtxMenu({
         x: e.clientX,
         y: e.clientY,
-        linkUrl,
+        link: linkFromElement(e.target as Element),
         spell: null,
         surface: "edit",
         selectedText: "",
@@ -1772,13 +1780,11 @@ export default function GrimoireEditor({
     (e: React.MouseEvent<HTMLDivElement>) => {
       e.preventDefault();
       e.stopPropagation();
-      const el = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
-      const linkUrl = el?.getAttribute("href") || null;
       const selectedText = window.getSelection()?.toString() ?? "";
       setCtxMenu({
         x: e.clientX,
         y: e.clientY,
-        linkUrl,
+        link: linkFromElement(e.target as Element),
         spell: null,
         surface: "read",
         selectedText,
@@ -1962,22 +1968,35 @@ export default function GrimoireEditor({
             x={ctxMenu.x}
             y={ctxMenu.y}
             items={(() => {
+              const currentNoteObj = notes.find((n) => n.id === noteId);
+              const mobile = isMobilePlatform();
+              const linkItems = buildLinkMenu(ctxMenu.link, notes, mobile);
+              const fileItems = currentNoteObj
+                ? buildEditorFileItems({
+                    surface: ctxMenu.surface === "read" ? "reading" : "editor",
+                    note: currentNoteObj,
+                    mobile,
+                    starred: useStore.getState().starredNoteIds.includes(noteId),
+                    editorMode,
+                    locked: readOnlyNoteIds.includes(noteId),
+                  })
+                : [];
               if (ctxMenu.surface === "read") {
                 const isNoteLocked = readOnlyNoteIds.includes(noteId);
                 return buildReadContextMenuItems(
-                  ctxMenu.linkUrl,
+                  linkItems,
                   ctxMenu.selectedText,
                   ctxMenu.containerEl,
                   editorMode === "read" && !isNoteLocked,
                   () => useStore.getState().setEditorMode("edit"),
+                  fileItems,
                 );
               }
               const spellItems = buildSpellSuggestionItems(ctxMenu.spell);
-              const currentNoteObj = notes.find((n) => n.id === noteId);
               const baseItems = buildEditorContextMenuItems(
                 noteId,
                 editorContainerRef,
-                ctxMenu.linkUrl,
+                linkItems,
                 buildEditorAISubmenu(createProseMirrorAIAdapter(editorContainerRef), {
                   presets: aiPromptPresets,
                   inlineAI,
@@ -1988,7 +2007,8 @@ export default function GrimoireEditor({
                   removeToast,
                 }),
                 vaultPathRef,
-                attachmentFolderRef
+                attachmentFolderRef,
+                fileItems,
               );
               return spellItems.length
                 ? [...spellItems, { separator: true, label: "" }, ...baseItems]

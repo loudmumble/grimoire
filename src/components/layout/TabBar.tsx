@@ -3,17 +3,12 @@ import { Plus, X, Pin, ChevronLeft, ChevronRight, PanelRight } from "lucide-reac
 import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import ContextMenu, { MenuItemDef } from "@/components/ContextMenu";
-import { deleteNoteFile } from "@/lib/vault";
-import { renameNoteAndLinks } from "@/lib/liveContent";
-import { appPrompt, appConfirm, appAlert } from "@/components/ui/AppDialog";
-import { openFolderPicker } from "@/components/ui/FolderPicker";
 import { computeTabScrollState, scrollTabStrip } from "@/lib/tabScroll";
-import { buildRenamedPath, isCustomViewerFile } from "@/lib/fileTypes";
+import { buildTabMenu } from "@/components/menus/noteMenus";
+import { isMobilePlatform } from "@/lib/noteActions";
 
 interface TabBarProps {
   onNewNote: () => void;
-  onOpenInNewWindow?: (noteId: string) => void;
-  onExportPdf?: () => void;
 }
 
 interface ContextMenuState {
@@ -22,7 +17,7 @@ interface ContextMenuState {
   noteId: string;
 }
 
-export default function TabBar({ onNewNote, onOpenInNewWindow, onExportPdf }: TabBarProps) {
+export default function TabBar({ onNewNote }: TabBarProps) {
   const {
     notes,
     openTabs,
@@ -31,19 +26,16 @@ export default function TabBar({ onNewNote, onOpenInNewWindow, onExportPdf }: Ta
     reorderTabs,
     closeTab,
     isPinned,
-    pinTab,
-    unpinTab,
     pinnedTabIds,
     tabStackingEnabled,
-    toggleStar,
     starredNoteIds,
-    deleteNote,
-    renameNote,
-    vaultPath,
     rightSidebarTab,
     setRightSidebarTab,
     lastRightSidebarTab,
     newTabBehavior,
+    editorMode,
+    vimMode,
+    readOnlyNoteIds,
   } = useStore(useShallow((s) => ({
     notes: s.notes,
     openTabs: s.openTabs,
@@ -52,19 +44,16 @@ export default function TabBar({ onNewNote, onOpenInNewWindow, onExportPdf }: Ta
     reorderTabs: s.reorderTabs,
     closeTab: s.closeTab,
     isPinned: s.isPinned,
-    pinTab: s.pinTab,
-    unpinTab: s.unpinTab,
     pinnedTabIds: s.pinnedTabIds,
     tabStackingEnabled: s.tabStackingEnabled,
-    toggleStar: s.toggleStar,
     starredNoteIds: s.starredNoteIds,
-    deleteNote: s.deleteNote,
-    renameNote: s.renameNote,
-    vaultPath: s.vaultPath,
     rightSidebarTab: s.rightSidebarTab,
     setRightSidebarTab: s.setRightSidebarTab,
     lastRightSidebarTab: s.lastRightSidebarTab,
     newTabBehavior: s.newTabBehavior,
+    editorMode: s.editorMode,
+    vimMode: s.vimMode,
+    readOnlyNoteIds: s.readOnlyNoteIds,
   })));
 
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -106,155 +95,28 @@ export default function TabBar({ onNewNote, onOpenInNewWindow, onExportPdf }: Ta
     [],
   );
 
+  // Shared with the file explorer, the note menu and the editor menus
+  // (components/menus/noteMenus.tsx) so every menu offers the same actions.
   const buildMenuItems = useCallback(
     (noteId: string): MenuItemDef[] => {
       const note = notes.find((n) => n.id === noteId);
       if (!note) return [];
-
-      const pinned = isPinned(noteId);
-      const starred = starredNoteIds.includes(noteId);
-
-      return [
-        {
-          label: "Close",
-          shortcut: "Ctrl+W",
-          onClick: () => closeTab(noteId, true),
-        },
-        { label: "", separator: true },
-        {
-          label: pinned ? "Unpin" : "Pin",
-          onClick: () => (pinned ? unpinTab(noteId) : pinTab(noteId)),
-        },
-        { label: "", separator: true },
-        {
-          label: "Split right",
-          onClick: () => { useStore.getState().setSplitNoteId(noteId); },
-        },
-        {
-          label: "Open in new window",
-          disabled: !onOpenInNewWindow,
-          onClick: () => onOpenInNewWindow?.(noteId),
-        },
-        { label: "", separator: true },
-        {
-          label: "Rename...",
-          onClick: async () => {
-            const rawTitle = await appPrompt("Rename note:", note.title);
-            const newTitle = rawTitle?.replace(/[/\\]/g, "-").trim() || null;
-            if (newTitle && newTitle !== note.title) {
-              const newPath = buildRenamedPath(note.path, newTitle);
-              if (vaultPath) {
-                try {
-                  const { failed } = await renameNoteAndLinks(vaultPath, note, newPath, newTitle);
-                  if (failed.length > 0) await appAlert(`Renamed, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
-                } catch (err) {
-                  await appAlert(`Couldn't rename "${note.title}": ${err instanceof Error ? err.message : String(err)}`);
-                }
-              } else {
-                renameNote(noteId, newPath, newTitle, newPath);
-              }
-            }
-          },
-        },
-        {
-          label: "Move file to...",
-          onClick: async () => {
-            if (!vaultPath) return;
-            try {
-              const { invoke } = await import("@/lib/bridge");
-              const folders: string[] = await invoke("list_vault_folders", { path: vaultPath, showHiddenFolders: useStore.getState().showHiddenFolders });
-              const currentFolder = note.path.includes("/") ? note.path.substring(0, note.path.lastIndexOf("/")) : "";
-              const target = await openFolderPicker({
-                title: `Move "${note.title}" to...`,
-                folders,
-                currentPath: currentFolder,
-              });
-              if (target === null) return;
-              const filename = note.path.split("/").pop() || note.path;
-              const newPath = target ? `${target}/${filename}` : filename;
-              if (newPath !== note.path) {
-                const exists = useStore.getState().notes.some((n) => n.path.toLowerCase() === newPath.toLowerCase());
-                if (exists) {
-                  await appAlert(`A file named "${newPath}" already exists.`);
-                  return;
-                }
-                const { failed } = await renameNoteAndLinks(vaultPath, note, newPath, note.title);
-                if (failed.length > 0) {
-                  await appAlert(`Moved, but links in ${failed.length} note(s) could not be updated:\n${failed.join("\n")}`);
-                }
-              }
-            } catch (err) {
-              console.error("Move file error:", err);
-              await appAlert(`Couldn't move "${note.title}": ${err instanceof Error ? err.message : String(err)}`);
-            }
-          },
-        },
-        {
-          label: starred ? "Remove bookmark" : "Bookmark",
-          onClick: () => toggleStar(noteId),
-        },
-        { label: "", separator: true },
-        {
-          label: "Export to PDF...",
-          disabled: isCustomViewerFile(note.path) || !onExportPdf,
-          onClick: () => {
-            if (useStore.getState().activeTabId !== noteId) {
-              setActiveTab(noteId);
-              requestAnimationFrame(() => onExportPdf?.());
-            } else {
-              onExportPdf?.();
-            }
-          },
-        },
-        {
-          label: "Find / Replace...",
-          disabled: isCustomViewerFile(note.path),
-          onClick: () => {
-            if (useStore.getState().activeTabId !== noteId) {
-              setActiveTab(noteId);
-            }
-            window.dispatchEvent(new CustomEvent("grimoire:open-findbar", { detail: { replace: false } }));
-          },
-        },
-        { label: "", separator: true },
-        {
-          label: "Copy path",
-          onClick: () => {
-            void navigator.clipboard.writeText(note.path);
-          },
-        },
-        {
-          label: "Delete file",
-          destructive: true,
-          onClick: async () => {
-            const confirmed = await appConfirm(
-              `Delete "${note.title || "Untitled"}"? This cannot be undone.`,
-            );
-            if (confirmed) {
-              deleteNote(noteId);
-              if (vaultPath) {
-                void deleteNoteFile(vaultPath, note.path);
-              }
-            }
-          },
-        },
-      ];
+      const idx = openTabs.indexOf(noteId);
+      const unpinned = openTabs.filter((id) => !pinnedTabIds.includes(id));
+      return buildTabMenu({
+        surface: "tab",
+        note,
+        mobile: isMobilePlatform(),
+        starred: starredNoteIds.includes(noteId),
+        pinned: isPinned(noteId),
+        editorMode,
+        hasOtherTabs: unpinned.some((id) => id !== noteId),
+        hasTabsToRight: idx >= 0 && openTabs.slice(idx + 1).some((id) => !pinnedTabIds.includes(id)),
+        vimActive: vimMode && editorMode === "edit" && !readOnlyNoteIds.includes(noteId),
+        locked: readOnlyNoteIds.includes(noteId),
+      });
     },
-    [
-      notes,
-      isPinned,
-      starredNoteIds,
-      closeTab,
-      unpinTab,
-      pinTab,
-      onOpenInNewWindow,
-      setActiveTab,
-      toggleStar,
-      renameNote,
-      deleteNote,
-      vaultPath,
-      onExportPdf,
-    ],
+    [notes, openTabs, pinnedTabIds, starredNoteIds, isPinned, editorMode, vimMode, readOnlyNoteIds],
   );
 
   const visibleTabs = useMemo(() => {

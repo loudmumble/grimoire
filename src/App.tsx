@@ -1,11 +1,14 @@
 import React, { useEffect, useCallback, useRef, useState } from "react";
-import { WebviewWindow, getCurrentWindow, invoke, watchDir } from "@/lib/bridge";
+import { getCurrentWindow, invoke, watchDir } from "@/lib/bridge";
 import { Pencil, BookOpen, Code2, Lock, Unlock, ArrowLeft, ArrowRight, Search as SearchIcon, PanelRight } from "lucide-react";
 import { isImageFile } from "@/lib/fileTypes";
 import { exportNoteAsHtml, exportNoteAsMarkdown } from "@/lib/export";
 import { useStore, hydrateSecretsFromKeychain } from "@/store";
 import type { EditorMode, Note } from "@/store";
 import { useShallow } from "zustand/react/shallow";
+import { computeReadingVars } from "@/lib/readingStyle";
+import { dropSelfWriteEchoes } from "@/lib/selfWriteEchoes";
+import { openNoteInNewWindow as openNoteInNewWindowAction } from "@/lib/noteActions";
 import { loadVault, writeNote as _writeNote, loadSnippets } from "@/lib/vault";
 import { applyHljsTheme } from "@/lib/hljsTheme";
 import { getActiveEditorView, getEditorViewForNote } from "@/components/editor/editorViewRef";
@@ -32,7 +35,8 @@ import {
 } from "@/lib/connectors/connectorRuntime";
 
 // Wrapper that tracks self-writes to suppress file watcher false positives.
-const lastSelfWriteTime = { current: 0 };
+// Paths we saved recently, so the watcher can skip just their echoes.
+const recentSelfWrites = new Map<string, number>();
 // Per-note record of the exact bytes WE last wrote to disk. When a watcher or
 // Grip-sync event later reports the file changed, content matching this is our
 // own save echoing back — NOT an external edit — even if the editor has since
@@ -43,7 +47,7 @@ const lastWrittenContent = new Map<string, string>();
 const autoIndexTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 async function writeNote(vaultPath: string, notePath: string, content: string) {
-  lastSelfWriteTime.current = Date.now();
+  recentSelfWrites.set(notePath, Date.now());
   lastWrittenContent.set(notePath, content);
   const res = await _writeNote(vaultPath, notePath, content);
 
@@ -477,6 +481,21 @@ function App() {
   }, [theme, accentColor, fontFamily, editorFontFamily, editorFontSize,
        lineHeight, editorPadding, interfaceFontSize, compactMode, readableLineLength, markdownFormatHighlighting, wordWrap, spellCheck]);
 
+  // Reading-mode typography: mirrors the editor unless the user turned
+  // "match editor" off in Settings > Editor > Reading mode.
+  const readingStyle = useStore(useShallow((s) => ({
+    editorFontSize: s.editorFontSize,
+    lineHeight: s.lineHeight,
+    readingMatchEditor: s.readingMatchEditor,
+    readingFontSize: s.readingFontSize,
+    readingLineHeight: s.readingLineHeight,
+    readingParagraphSpacing: s.readingParagraphSpacing,
+  })));
+  useEffect(() => {
+    const root = document.documentElement;
+    for (const [k, v] of Object.entries(computeReadingVars(readingStyle))) root.style.setProperty(k, v);
+  }, [readingStyle]);
+
   const saveTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // Per-note counter bumped when a note's file changes on disk underneath us
@@ -609,7 +628,7 @@ function App() {
         isHtmlFile(filePath)
           ? enqueueHtmlWrite(vault, filePath, async () => {
               await writeHtmlWithConflictCheck(vault, filePath, contentToSave);
-              lastSelfWriteTime.current = Date.now();
+              recentSelfWrites.set(filePath, Date.now());
               lastWrittenContent.set(filePath, contentToSave);
             })
           : writeNote(vault, filePath, contentToSave);
@@ -1218,11 +1237,15 @@ function App() {
 
     // Wait for initial load before starting the watcher
     const startDelay = setTimeout(() => {
-      watchDir(vaultPath, (deltas) => {
-        // Skip if we wrote a file ourselves within the last 3 seconds
-        if (Date.now() - lastSelfWriteTime.current < 3000) return;
+      watchDir(vaultPath, (rawDeltas) => {
         // Skip if initial load hasn't finished yet
         if (!initialLoadDone.current) return;
+        // Drop only the echoes of our own recent saves. Skipping the whole
+        // batch (the old behaviour) lost external changes that landed within
+        // 3s of any save, e.g. a note created by sync right after Ctrl+S.
+        const deltas = dropSelfWriteEchoes(rawDeltas, recentSelfWrites, Date.now());
+        if (deltas === null) return;
+        if (rawDeltas && rawDeltas.length > 0 && deltas.length === 0) return;
 
         if (!deltas || deltas.length === 0) {
           forceFullReload = true;
@@ -1827,27 +1850,25 @@ function App() {
   }, [addToast, removeToast]);
 
   // Open a note in a separate Tauri window
-  const openNoteInNewWindow = useCallback(async (noteId: string) => {
-    const label = `note-${noteId.replace(/[^a-zA-Z0-9]/g, '-')}`;
-    const note = useStore.getState().notes.find((n) => n.id === noteId);
-    const title = note?.title || 'Untitled';
+  const openNoteInNewWindow = useCallback((noteId: string) => {
+    openNoteInNewWindowAction(noteId);
+  }, []);
 
-    new WebviewWindow(label, {
-      title: `${title} — Grimoire`,
-      width: 800,
-      height: 600,
-      minWidth: 400,
-      minHeight: 300,
-      decorations: false,
-      // The new window must open the SAME vault — it used to get only the note
-      // id and landed on the Welcome screen (P1-5).
-      url: `index.html?${new URLSearchParams({
-        vault: useStore.getState().vaultPath ?? "",
-        name: useStore.getState().vaultName ?? "",
-        noteId,
-        window: "secondary",
-      }).toString()}`,
-    });
+  // Menus ask for a PDF export by note id (components/menus/noteMenus.tsx):
+  // make that note active, then open the export dialog for it.
+  useEffect(() => {
+    const onExportRequest = (e: Event) => {
+      const noteId = (e as CustomEvent<{ noteId?: string }>).detail?.noteId;
+      const st = useStore.getState();
+      if (noteId && (st.activeTabId ?? st.activeNoteId) !== noteId) {
+        if (!st.notes.some((n) => n.id === noteId)) return;
+        if (st.openTabs.includes(noteId)) st.setActiveTab(noteId);
+        else st.openTab(noteId);
+      }
+      setShowPdfDialog(true);
+    };
+    window.addEventListener("grimoire:export-pdf", onExportRequest);
+    return () => window.removeEventListener("grimoire:export-pdf", onExportRequest);
   }, []);
 
   // Handle ?noteId= query parameter for multi-window support
@@ -1855,8 +1876,10 @@ function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const noteId = params.get('noteId');
+    // `line` comes from a link's #heading / #^block opened in a new window.
+    const line = Number.parseInt(params.get('line') ?? '', 10);
     if (noteId && notesLoaded) {
-      navigateToNote(noteId);
+      navigateToNote(noteId, Number.isFinite(line) ? line : undefined);
     }
   }, [notesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -2480,7 +2503,7 @@ function App() {
 
         <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", overflowX: "clip", minWidth: 0 }}>
           {/* Tab bar */}
-          {vaultPath && !showVaultPicker && <TabBar onNewNote={newNote} onOpenInNewWindow={openNoteInNewWindow} onExportPdf={exportPdf} />}
+          {vaultPath && !showVaultPicker && <TabBar onNewNote={newNote} />}
 
           {/* Title bar */}
           {activeNote && !showVaultPicker && (
@@ -2568,7 +2591,7 @@ function App() {
                   </button>
                 )}
                 {/* Three-dot kebab menu */}
-                <NoteActionsMenu note={activeNote} onExportPdf={exportPdf} />
+                <NoteActionsMenu note={activeNote} />
               </div>
             </div>
           )}
