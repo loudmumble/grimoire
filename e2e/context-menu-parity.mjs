@@ -30,6 +30,8 @@ mkdirSync(path.join(vault, "Projects"));
 writeFileSync(path.join(vault, "alpha.md"), "# Alpha\n\nSee [[beta]] for more.\n\nVisit https://example.com today.\n");
 writeFileSync(path.join(vault, "Projects", "beta.md"), "# Beta\n\nBeta body.\n");
 writeFileSync(path.join(vault, "gamma.md"), "# Gamma\n\nGamma body.\n");
+// Over the 500,000-character limit, Edit mode falls back to the Source editor.
+writeFileSync(path.join(vault, "big.md"), `# Big\n\n${"Large note line.\n".repeat(32000)}`);
 
 const app = await electron.launch({
   args: ["."],
@@ -147,6 +149,12 @@ await page.locator(".cm-content .cm-line").last().click({ button: "right" });
 labels = await menuLabels();
 expectAll(labels, ["Add link", "Format", "Paragraph", "Insert", "Cut", "Copy", "Paste", "Select all", "Export to PDF...", "File"], "vim mode: editor items + Export to PDF + File");
 await closeMenu();
+// NEGATIVE: the Vim editor has its own / search, so File has no Find.
+await page.locator(".cm-content .cm-line").last().click({ button: "right" });
+await page.locator('.ctx-menu [data-menu-id="editor.file"]').hover();
+await page.waitForTimeout(200);
+check(await page.locator('.ctx-menu [data-menu-id="file.find"]').count() === 0, "vim editor: File has NO Find (Vim uses / search)");
+await closeMenu();
 // Vim only replaces the Edit-mode editor: with Vim on, Source mode still
 // offers File > Find, and choosing it must actually open the find bar.
 await modeBtn("Source").click();
@@ -161,6 +169,25 @@ await page.keyboard.press("Escape");
 await page.waitForTimeout(200);
 await modeBtn("Edit").click();
 await page.waitForTimeout(600);
+// A very large note in Edit mode uses the Source editor even with Vim on,
+// so Find must be offered and must work there too.
+await page.evaluate(() => window.__grimoireStore.getState().openTab("big.md"));
+await page.waitForTimeout(2000);
+await page.locator(".cm-content .cm-line").first().click({ button: "right" });
+await page.locator('.ctx-menu [data-menu-id="editor.file"]').hover();
+await page.waitForTimeout(200);
+const bigFind = page.locator('.ctx-menu [data-menu-id="file.find"]');
+check(await bigFind.count() === 1, "vim on + large note (Source editor): File offers Find");
+if (await bigFind.count()) {
+  await bigFind.click();
+  await page.waitForTimeout(400);
+  check(await page.locator('input[placeholder="Find in note"]').count() === 1, "vim on + large note: File > Find opens the find bar");
+  await page.keyboard.press("Escape");
+} else {
+  await closeMenu();
+}
+await page.evaluate(() => { const s = window.__grimoireStore.getState(); s.closeTab("big.md"); });
+await page.waitForTimeout(400);
 await page.evaluate(() => window.__grimoireStore.getState().setVimMode(false));
 await page.waitForTimeout(600);
 

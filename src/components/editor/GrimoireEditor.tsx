@@ -62,6 +62,7 @@ import {
   unregisterMarkdownGetter,
   registerEditorViewForNote,
   unregisterEditorViewForNote,
+  getEditorViewForNote,
 } from "./editorViewRef";
 import { cleanContent } from "@/lib/cleanContent";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
@@ -1434,6 +1435,9 @@ export default function GrimoireEditor({
       if (cancelled || line == null || nid !== noteId) return;
 
       if (isReadOnly) {
+        // Keep the jump until the note text has loaded (a new window or tab can
+        // mount Reading mode first); this effect re-runs when `content` arrives.
+        if (!content) return;
         const container = readingContainerRef.current;
         if (!container) {
           if (retries++ < 20) requestAnimationFrame(attemptScroll);
@@ -1455,7 +1459,9 @@ export default function GrimoireEditor({
         return;
       }
 
-      const view = getActiveEditorView();
+      // This editor's own view: with a split pane open, the globally active view
+      // can be the OTHER pane, which must not consume (or scroll for) this jump.
+      const view = getEditorViewForNote(noteId);
       if (!view) {
         // Editor not ready yet — retry on next frame
         if (retries++ < 20) requestAnimationFrame(attemptScroll);
@@ -1521,6 +1527,16 @@ export default function GrimoireEditor({
         tr.scrollIntoView();
         view.dispatch(tr);
         view.focus();
+        // ProseMirror's scrollIntoView doesn't always reach this editor's own
+        // scroller (seen in the split pane). Make sure the target is on screen.
+        const scroller = milkdownScrollRef.current;
+        if (scroller) {
+          const box = scroller.getBoundingClientRect();
+          const top = view.coordsAtPos(pos).top;
+          if (top < box.top || top > box.bottom - 40) {
+            scroller.scrollTop += top - box.top - 40;
+          }
+        }
       }
     }
     attemptScroll();

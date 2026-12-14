@@ -155,7 +155,8 @@ function getParagraphAtPos(view: EditorView, pos: number): string {
   return doc.sliceString(from, to).trim();
 }
 
-export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | null>, noteId?: string) {
+/** `vim`: the menu belongs to the Vim editor, whose own / search replaces Find. */
+export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | null>, noteId?: string, opts?: { vim?: boolean }) {
   const [ctxMenu, setCtxMenu] = useState<CmContextMenuState | null>(null);
 
   const onContextMenu = useCallback((e: React.MouseEvent) => {
@@ -181,6 +182,7 @@ export function useCodeMirrorContextMenu(viewRef: React.RefObject<EditorView | n
       ctxMenu={ctxMenu}
       viewRef={viewRef}
       noteId={noteId}
+      vim={Boolean(opts?.vim)}
       onClose={close}
     />
   ) : null;
@@ -192,21 +194,22 @@ function CodeMirrorContextMenuOverlay({
   ctxMenu,
   viewRef,
   noteId,
+  vim,
   onClose,
 }: {
   ctxMenu: CmContextMenuState;
   viewRef: React.RefObject<EditorView | null>;
   noteId?: string;
+  vim: boolean;
   onClose: () => void;
 }) {
-  const { aiPromptPresets, inlineAI, notes, activeNoteId, starredNoteIds, editorMode, vimMode, readOnlyNoteIds } = useStore(useShallow((s) => ({
+  const { aiPromptPresets, inlineAI, notes, activeNoteId, starredNoteIds, editorMode, readOnlyNoteIds } = useStore(useShallow((s) => ({
     aiPromptPresets: s.aiPromptPresets,
     inlineAI: s.inlineAI,
     notes: s.notes,
     activeNoteId: s.activeTabId ?? s.activeNoteId,
     starredNoteIds: s.starredNoteIds,
     editorMode: s.editorMode,
-    vimMode: s.vimMode,
     readOnlyNoteIds: s.readOnlyNoteIds,
   })));
   const { addToast, removeToast } = useToast();
@@ -287,8 +290,9 @@ function CodeMirrorContextMenuOverlay({
         mobile,
         starred: starredNoteIds.includes(targetNote.id),
         editorMode,
-        // This menu serves Source and Vim; Vim is the editor outside Source mode.
-        vimActive: vimMode && editorMode !== "source",
+        // The editor that owns the menu decides: Source mode, and Edit mode on a
+        // very large note, both use SourceEditor even with Vim on.
+        vimActive: vim,
         locked: readOnlyNoteIds.includes(targetNote.id),
       })
     : [];
