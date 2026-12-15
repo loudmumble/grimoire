@@ -49,10 +49,10 @@ in navigation, Open in default app, Show in system explorer · Delete file.
 **Editor (Edit, Source and Vim modes):** spelling suggestions · link items ·
 AI Agent · Table (inside a table) · Add link, Add external link, Add embed ·
 Format, Paragraph, Insert · Cut, Copy, Paste, Paste as plain text · Select all ·
-Export to PDF · File (the note menu).
+File (the note menu, which holds Export to PDF).
 
-**Reading mode:** link items · Copy, Select all · Switch to Edit mode · Export
-to PDF · File (the note menu). Never Cut, Paste or formatting.
+**Reading mode:** link items · Copy, Select all · Switch to Edit mode · File
+(the note menu, which holds Export to PDF). Never Cut, Paste or formatting.
 
 **Link items (right-click a link in any mode):** a wikilink to an existing note
 offers Open link, Open in new tab, Open to the right, Open in new window, Copy
