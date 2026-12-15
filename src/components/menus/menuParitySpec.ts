@@ -57,12 +57,12 @@ export const MENU_PARITY: Record<NoteMenuSurface, SurfaceSpec> = {
     forbidden: ["tab.close", "tab.close-others", "tab.close-all", "tab.pin", "file.make-copy"],
   },
   editor: {
-    required: ["editor.export-pdf", "editor.file", ...NOTE_MENU_CORE],
-    forbidden: ["tab.close", "tab.pin", "view.read", "view.source", "layout.split-right", "file.make-copy"],
+    required: ["editor.file", ...NOTE_MENU_CORE],
+    forbidden: ["editor.export-pdf", "tab.close", "tab.pin", "view.read", "view.source", "layout.split-right", "file.make-copy"],
   },
   reading: {
-    required: ["reading.export-pdf", "reading.file", ...NOTE_MENU_CORE],
-    forbidden: ["tab.close", "tab.pin", "view.read", "view.source", "layout.split-right", "file.make-copy"],
+    required: ["reading.file", ...NOTE_MENU_CORE],
+    forbidden: ["reading.export-pdf", "tab.close", "tab.pin", "view.read", "view.source", "layout.split-right", "file.make-copy"],
   },
 };
 
@@ -70,11 +70,11 @@ export const MENU_PARITY: Record<NoteMenuSurface, SurfaceSpec> = {
 export const EDITOR_MENU_LABELS = [
   "Add link", "Add external link", "Format", "Paragraph", "Insert",
   "Cut", "Copy", "Paste", "Paste as plain text", "Select all",
-  "Export to PDF...", "File",
+  "File",
 ];
 
 /** Labels the Reading mode menu must show. */
-export const READING_MENU_LABELS = ["Copy", "Select all", "Export to PDF...", "File"];
+export const READING_MENU_LABELS = ["Copy", "Select all", "File"];
 
 /** Labels that must NOT appear in Reading mode (it can't be edited). */
 export const READING_MENU_FORBIDDEN_LABELS = ["Cut", "Paste", "Paste as plain text", "Format", "Paragraph", "Insert", "Add link"];

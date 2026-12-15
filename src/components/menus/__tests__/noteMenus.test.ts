@@ -60,7 +60,7 @@ describe("context menu parity (positive)", () => {
   it("Export to PDF is enabled for Markdown notes on every surface", () => {
     for (const surface of SURFACES) {
       const items = build(surface);
-      const exp = byId(items, surface === "editor" || surface === "reading" ? `${surface}.export-pdf` : "file.export-pdf");
+      const exp = byId(items, "file.export-pdf");
       expect(exp?.disabled, surface).toBeFalsy();
     }
   });

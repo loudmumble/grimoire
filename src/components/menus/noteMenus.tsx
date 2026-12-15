@@ -284,15 +284,13 @@ export function buildLinkMenu(link: LinkAtPointer | null, notes: Note[], mobile:
 }
 
 /**
- * Tail of the editor and Reading mode menus: Export to PDF straight away,
- * plus the full note menu under "File".
+ * Tail of the editor and Reading mode menus: the full note menu under "File".
+ * Export to PDF lives only inside that submenu, so it isn't listed twice.
  */
 export function buildEditorFileItems(o: NoteMenuOptions): MenuItemDef[] {
   const file = buildNoteFileMenu(o);
-  const exportItem = file.find((i) => i.id === "file.export-pdf");
   return [
     SEP,
-    ...(exportItem ? [{ ...exportItem, id: `${o.surface}.export-pdf` }] : []),
     { id: `${o.surface}.file`, label: "File", icon: <FileText size={I} />, submenu: file },
   ];
 }
