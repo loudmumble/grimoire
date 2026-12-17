@@ -983,7 +983,7 @@ export default function AIPluginSettings() {
         if (!mounted) return;
         const { indexed, skipped, total, current_path } = event.payload;
         const done = indexed + skipped;
-        const name = current_path ? current_path.split("/").pop() ?? "" : "";
+        const name = current_path ? current_path.split(/[/\\]/).pop() ?? "" : "";
         setIndexProgress(`${done}/${total}${name ? ` \u2014 ${name}` : ""}`);
       },
     );

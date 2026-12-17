@@ -279,6 +279,7 @@ export default [
       "node_modules/**",
       "src-rust/target/**",
       "android/**",
+      "ios/**",
       "e2e/**",
       "*.config.js",
       "*.config.mjs",
