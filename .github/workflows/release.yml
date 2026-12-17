@@ -74,7 +74,7 @@ jobs:
             done
             exe="release/mac-arm64/Grimoire.app/Contents/MacOS/Grimoire"
           else
-            find release/win-unpacked -name "*.node" -print
+            find release/win-unpacked -name "*.node" -not -path "*/prebuilds/*" -print
             exe="release/win-unpacked/Grimoire.exe"
           fi
           "$exe" > launch.log 2>&1 &

@@ -137,6 +137,9 @@
       "dist/**/*",
       "electron-dist/**/*"
     ],
+    "asarUnpack": [
+      "electron-dist/grimoire_rust.node"
+    ],
     "linux": {
       "target": [
         "AppImage",
