@@ -131,7 +131,15 @@ Download from the [GitHub Releases](https://github.com/loudmumble/grimoire/relea
 |----------|-----------|----------|
 | **Linux** | `grimoire_<version>_amd64.deb` | `Grimoire-<version>.AppImage` |
 | **Windows** | `Grimoire Setup <version>.exe` | `Grimoire-Portable-<version>.exe` |
-| **macOS** | Requires building from source (see below) | — |
+| **macOS** (Apple Silicon + Intel) | `Grimoire-<version>-arm64.dmg` / `Grimoire-<version>.dmg` | `.zip` of the same |
+| **Android** | `app-debug.apk` | — |
+| **iOS** | `Grimoire-iOS-unsigned-<version>.ipa` (sideload) | `Grimoire-iOS-Simulator-<version>.zip` |
+
+All builds are **unsigned**:
+
+- **Windows:** SmartScreen shows "Windows protected your PC". Click *More info → Run anyway*.
+- **macOS:** the app is ad-hoc signed but not notarized, so Gatekeeper blocks the first launch. Open it once, then go to *System Settings → Privacy & Security* and click *Open Anyway*, or run `xattr -dr com.apple.quarantine /Applications/Grimoire.app`.
+- **iOS:** Apple only installs signed apps on a device. Re-sign the `.ipa` with your own Apple ID using [AltStore](https://altstore.io), Sideloadly, or Xcode (a free Apple ID's signature expires after 7 days). The Simulator `.zip` runs as-is: unzip and drag `App.app` onto a booted iOS Simulator. Vaults live in the app's Documents folder, visible in the Files app under *On My iPhone → Grimoire*. Git, version history, audio transcription and multi-window are desktop-only, as on Android.
 
 ### Arch Linux / Manjaro / EndeavourOS (recommended)
 
@@ -165,7 +173,8 @@ npm install       # not `npm ci` after changing dependencies
 make build-all    # Builds frontend + Rust NAPI + Electron
 make package      # Linux AppImage + deb
 make package-win  # Windows NSIS + portable (cross-compile from Linux/macOS)
-make package-mac  # macOS DMG + zip (requires macOS)
+make package-mac  # macOS DMG + zip (requires macOS; MAC_UNIVERSAL=1 builds the Rust module for both chips)
+npm run cap:build:ios && npm run cap:open:ios   # iOS: build web bundle, sync, open in Xcode (requires macOS)
 ```
 
 ---
