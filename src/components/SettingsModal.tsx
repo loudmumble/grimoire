@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  X, Settings, Type, FileText, Palette, Keyboard, Bot, Puzzle, Plug,
+  X, Settings, Type, FileText, Palette, Keyboard, Bot, Puzzle, Plug, Cloud,
 } from "lucide-react";
 import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
@@ -12,6 +12,7 @@ import HotkeySettings from "./settings/HotkeySettings";
 import AIPluginSettings from "./settings/AIPluginSettings";
 import CorePluginsSettings from "./settings/CorePluginsSettings";
 import ConnectorsSettings from "./settings/ConnectorsSettings";
+import CloudSyncSettings from "./settings/CloudSyncSettings";
 
 type Category =
   | "general"
@@ -21,7 +22,8 @@ type Category =
   | "hotkeys"
   | "core-plugins"
   | "ai-plugins"
-  | "connectors";
+  | "connectors"
+  | "cloud-sync";
 
 interface NavItem {
   id: Category;
@@ -38,6 +40,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "core-plugins", label: "Core Plugins", icon: <Puzzle size={16} /> },
   { id: "ai-plugins", label: "AI & Plugins", icon: <Bot size={16} /> },
   { id: "connectors", label: "Connectors & Agents", icon: <Plug size={16} /> },
+  { id: "cloud-sync", label: "Cloud Sync", icon: <Cloud size={16} /> },
 ];
 
 export default function SettingsModal() {
@@ -110,6 +113,7 @@ export default function SettingsModal() {
             {activeCategory === "core-plugins" && <CorePluginsSettings />}
             {activeCategory === "ai-plugins" && <AIPluginSettings />}
             {activeCategory === "connectors" && <ConnectorsSettings />}
+            {activeCategory === "cloud-sync" && <CloudSyncSettings />}
           </main>
         </div>
       </div>

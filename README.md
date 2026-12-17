@@ -67,6 +67,7 @@ A local-first, markdown knowledge base built with Electron, React, and Milkdown.
 
 ### Sync & Connectors
 - **Grip sync & Conflict Merge UI** — optional: connect to your own Grip server (Settings → General → Grip Sync) and the vault reloads when files are pushed from another device. When external edits collide with unsaved local changes, Grimoire preserves both and offers an interactive side-by-side **Conflict Merge** modal (Keep Mine / Take Theirs / Keep Both).
+- **Cloud sync** — two-way sync with Google Drive or OneDrive on desktop, Android and iOS, plus iCloud Drive vaults on Mac and Windows; conflicting edits keep both versions (see [docs/CLOUD_SYNC.md](docs/CLOUD_SYNC.md)).
 - **Plaud (Routes A, B & C)** — direct Plaud.ai sync, official Zapier/Make/n8n loopback webhook & JSON inbox, and local Whisper audio watch-folder auto-pipeline (see [docs/CONNECTORS.md](docs/CONNECTORS.md)).
 - **Proton & Gmail / Calendars** — private `.ics` calendar sync (Proton Calendar & Google Calendar with 1-click Meeting Notes + automatic Plaud transcript linking) and IMAP ingestion (Proton Mail Bridge & Gmail IMAP).
 - **Agentic Tools Bridge (MCP + OpenAPI 3.1)** — built-in stdio MCP server (`scripts/grimoire-mcp.mjs`) for **Claude Code**, **Claude Desktop**, and **Antigravity**, loopback HTTP MCP + OpenAPI 3.1 bridge for **Grokbot** & custom agents (read-only by default), and native **xAI (Grok)** provider support.

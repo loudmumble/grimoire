@@ -73,22 +73,6 @@ async function writeNote(vaultPath: string, notePath: string, content: string) {
   return res;
 }
 
-// Build a sync conflict-copy path next to the note: "<stem>.conflict-<device>-<ts>.<ext>".
-// Used to preserve a remote (on-disk) version that would otherwise be clobbered by a
-// pending local edit — keep-both policy, never lose data.
-function buildConflictPath(notePath: string, deviceId: string): string {
-  const d = new Date();
-  const p = (x: number) => String(x).padStart(2, "0");
-  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-  const slash = notePath.lastIndexOf("/");
-  const dot = notePath.lastIndexOf(".");
-  const suffix = `.conflict-${deviceId}-${stamp}`;
-  if (dot > slash && dot > 0) {
-    return `${notePath.slice(0, dot)}${suffix}${notePath.slice(dot)}`;
-  }
-  return `${notePath}${suffix}`;
-}
-
 // Returns true if a conflict sidecar derived from `originalPath` already holds
 // byte-identical content (e.g. the Grip server already preserved this version,
 // or a prior cycle did). keep-both must never LOSE data, but it also shouldn't
@@ -174,6 +158,7 @@ import MobileBottomSheet from "@/components/layout/MobileBottomSheet";
 import MobileFab from "@/components/layout/MobileFab";
 import { getBridge } from "@/lib/bridge";
 import { connectGripSync } from "@/lib/gripSync";
+import { buildConflictPath } from "@/lib/conflictPath";
 import { onEdgeSwipe, installLongPressContextMenu } from "@/lib/gestures";
 
 const NOTE_TEMPLATES: Record<string, { title: string; content: string }> = {
@@ -2284,6 +2269,129 @@ function App() {
     );
     return () => handle.disconnect();
   }, [gripSyncEnabled, gripUrl, gripApiKey, vaultPath, refreshExternallyChangedNotes]);
+
+  // "Create vault in iCloud Drive" (Settings → Cloud sync) opens the new vault
+  // through the normal selectVault path.
+  const selectVaultRef = useRef(selectVault);
+  selectVaultRef.current = selectVault;
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const d = (e as CustomEvent<{ path: string; name: string }>).detail;
+      if (d?.path) void selectVaultRef.current(d.path, d.name || d.path.split(/[\\/]/).pop() || d.path);
+    };
+    window.addEventListener("grimoire:open-vault", onOpen);
+    return () => window.removeEventListener("grimoire:open-vault", onOpen);
+  }, []);
+
+  // iCloud Drive (macOS): with "Optimize Mac Storage" iCloud evicts files to
+  // ".Name.md.icloud" placeholders that the vault can't read. Ask iCloud to
+  // bring the vault's files back, then reload once they've had time to land.
+  useEffect(() => {
+    if (!vaultPath || isMobile) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    invoke<{ requested: boolean; evicted: number }>("icloud:download", { vault: vaultPath })
+      .then((r) => {
+        if (cancelled || !r?.requested) return;
+        addToastRef.current?.(`Downloading ${r.evicted} file(s) from iCloud Drive…`, "info", 5000);
+        timer = setTimeout(() => {
+          const { showHiddenFolders, showHiddenFiles, detectAllExtensions: dae } = useStore.getState();
+          loadVault(vaultPath, dae, showHiddenFolders, showHiddenFiles).then(({ notes: loaded, folders }) => {
+            if (cancelled || useStore.getState().vaultPath !== vaultPath) return;
+            const prevNotes = useStore.getState().notes;
+            useStore.getState().setNotes(loaded);
+            useStore.getState().setFolders(folders);
+            void refreshExternallyChangedNotes(loaded, prevNotes);
+          }).catch(() => { /* watcher will catch up */ });
+        }, 15_000);
+      })
+      .catch(() => { /* not on macOS / older main process */ });
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [vaultPath, isMobile, refreshExternallyChangedNotes]);
+
+  // ── Cloud sync (Google Drive / OneDrive) ──
+  // Runs shortly after a vault opens, every N minutes, when the window regains
+  // focus / the app resumes, and on demand ("grimoire:cloud-sync-now"). Files
+  // the run changed on disk are reloaded through the same keep-both refresh
+  // path as Grip/git/external edits, so an open note never saves stale text
+  // over a synced version.
+  const cloudSyncCfg = useStore((s) => (s.vaultPath ? s.cloudSyncByVault[s.vaultPath] : undefined));
+  const cloudSyncIntervalMins = useStore((s) => s.cloudSyncIntervalMins);
+  useEffect(() => {
+    if (!vaultPath || !cloudSyncCfg) return;
+    let disposed = false;
+    let lastRun = 0;
+    const run = async (opts: { allowMassDelete?: boolean; manual?: boolean } = {}) => {
+      if (disposed) return;
+      const st = useStore.getState();
+      if (st.vaultPath !== vaultPath) return;
+      lastRun = Date.now();
+      commitLiveEditorContent(st.activeTabId ?? st.activeNoteId);
+      commitLiveEditorContent(st.splitNoteId);
+      st.flushPendingContent();
+      const { runCloudSync, describeReport, getCloudSyncStatus, PROVIDER_LABEL } = await import("@/lib/cloudSync");
+      const clientId = cloudSyncCfg.provider === "gdrive" ? st.cloudSyncGoogleClientId : st.cloudSyncOneDriveClientId;
+      const report = await runCloudSync({
+        vault: vaultPath,
+        provider: cloudSyncCfg.provider,
+        clientId,
+        remoteFolder: cloudSyncCfg.remoteFolder,
+        deviceId: st.deviceId,
+        isDirty: (p) => useStore.getState().unsavedNoteIds.has(p),
+        allowMassDelete: opts.allowMassDelete,
+      });
+      if (disposed) return;
+      if (!report) {
+        const err = getCloudSyncStatus().lastError;
+        if (err && opts.manual) addToastRef.current?.(`${PROVIDER_LABEL[cloudSyncCfg.provider]}: ${err}`, "error", 8000);
+        else if (err) console.warn("[cloud-sync]", err);
+        return;
+      }
+      if (report.conflicts.length > 0) {
+        addToastRef.current?.(
+          `Sync conflict — kept both: ${report.conflicts.map((c) => c.conflictPath.split("/").pop()).join(", ")}`,
+          "info",
+          8000,
+        );
+      } else if (opts.manual) {
+        addToastRef.current?.(`${PROVIDER_LABEL[cloudSyncCfg.provider]}: ${describeReport(report)}`, "info", 4000);
+      }
+      if (report.changedLocal.length > 0) {
+        const { showHiddenFolders, showHiddenFiles, detectAllExtensions: dae } = useStore.getState();
+        try {
+          const { notes: loaded, folders } = await loadVault(vaultPath, dae, showHiddenFolders, showHiddenFiles);
+          if (disposed || useStore.getState().vaultPath !== vaultPath) return;
+          const prevNotes = useStore.getState().notes;
+          useStore.getState().setNotes(loaded);
+          useStore.getState().setFolders(folders);
+          void refreshExternallyChangedNotes(loaded, prevNotes);
+        } catch (err) {
+          console.error("Cloud sync vault reload failed:", err);
+        }
+      }
+    };
+    const first = setTimeout(() => void run(), 3000);
+    const mins = Math.max(1, cloudSyncIntervalMins || 0);
+    const interval = cloudSyncIntervalMins > 0 ? setInterval(() => void run(), mins * 60_000) : null;
+    const onFocus = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastRun > 60_000) void run();
+    };
+    const onNow = (e: Event) => {
+      const detail = (e as CustomEvent<{ allowMassDelete?: boolean }>).detail ?? {};
+      void run({ allowMassDelete: !!detail.allowMassDelete, manual: true });
+    };
+    document.addEventListener("visibilitychange", onFocus);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("grimoire:cloud-sync-now", onNow);
+    return () => {
+      disposed = true;
+      clearTimeout(first);
+      if (interval) clearInterval(interval);
+      document.removeEventListener("visibilitychange", onFocus);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("grimoire:cloud-sync-now", onNow);
+    };
+  }, [vaultPath, cloudSyncCfg, cloudSyncIntervalMins, refreshExternallyChangedNotes]);
 
   // Edge swipe to open drawer on mobile
   useEffect(() => {

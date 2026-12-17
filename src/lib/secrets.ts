@@ -33,6 +33,9 @@ export type SecretKey =
   | "cal:protonUrl"
   | "cal:googleUrl"
   | "mcp:bearerToken"
+  | "cloud:gdrive:clientSecret"
+  | "cloud:gdrive:refreshToken"
+  | "cloud:onedrive:refreshToken"
   | `plugin:${string}:${string}`;
 
 export async function getSecret(key: SecretKey): Promise<string> {

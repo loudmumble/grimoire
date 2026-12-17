@@ -39,7 +39,7 @@ export function invalidateSearchIndex(): void {
  * destination, and the parent directory is fsync'd so the rename itself survives
  * a crash.
  */
-async function atomicWrite(full: string, data: string | Buffer): Promise<void> {
+export async function atomicWrite(full: string, data: string | Buffer): Promise<void> {
   const dir = path.dirname(full);
   await fsp.mkdir(dir, { recursive: true });
   const tmp = path.join(dir, `.grimoire-tmp-${process.pid}-${crypto.randomUUID()}`);
@@ -108,7 +108,7 @@ function vaultRelative(vault: string, full: string): string {
   return path.relative(base, full).replace(/\\/g, "/");
 }
 
-function resolve(vault: string, relative: string): string {
+export function resolve(vault: string, relative: string): string {
   if (!vault || !path.isAbsolute(vault)) throw new Error("Vault path must be absolute");
   assertAllowedVault(vault);
   if (hasParentSegment(relative)) throw new Error("Path must not contain '..' segments");

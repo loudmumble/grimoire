@@ -75,6 +75,12 @@ export type WikilinkFormat = "wikilink" | "wikilink-alias";
 export type EditorFontFamily = "System Default" | "JetBrains Mono" | "Fira Code" | "Source Code Pro" | "Cascadia Code" | "monospace";
 export type TabSizeOption = 2 | 4 | 8;
 
+export interface CloudSyncVaultConfig {
+  provider: "gdrive" | "onedrive";
+  /** Folder name in the cloud (under Grimoire/ on Drive, the app folder on OneDrive). */
+  remoteFolder: string;
+}
+
 export interface HotkeyBinding {
   id: string;
   label: string;
@@ -192,6 +198,11 @@ interface GrimoireState {
   plaudFolder: string;
   plaudSinceDays: number;
   plaudSyncIntervalMins: number;
+  /** Cloud sync (Google Drive / OneDrive), configured per vault path. */
+  cloudSyncByVault: Record<string, CloudSyncVaultConfig>;
+  cloudSyncIntervalMins: number;
+  cloudSyncGoogleClientId: string;
+  cloudSyncOneDriveClientId: string;
   webhookEnabled: boolean;
   webhookPort: number;
   webhookFolder: string;
@@ -459,6 +470,10 @@ interface GrimoireState {
   setPlaudFolder: (v: string) => void;
   setPlaudSinceDays: (v: number) => void;
   setPlaudSyncIntervalMins: (v: number) => void;
+  setCloudSyncForVault: (vaultPath: string, cfg: CloudSyncVaultConfig | null) => void;
+  setCloudSyncIntervalMins: (v: number) => void;
+  setCloudSyncGoogleClientId: (v: string) => void;
+  setCloudSyncOneDriveClientId: (v: string) => void;
   setWebhookEnabled: (v: boolean) => void;
   setWebhookPort: (v: number) => void;
   setWebhookFolder: (v: string) => void;
@@ -665,6 +680,10 @@ export const useStore = create<GrimoireState>()(
       plaudFolder: "Plaud",
       plaudSinceDays: 30,
       plaudSyncIntervalMins: 0,
+      cloudSyncByVault: {},
+      cloudSyncIntervalMins: 5,
+      cloudSyncGoogleClientId: "",
+      cloudSyncOneDriveClientId: "",
       webhookEnabled: false,
       webhookPort: 27125,
       webhookFolder: "Plaud",
@@ -1456,6 +1475,14 @@ export const useStore = create<GrimoireState>()(
       setPlaudFolder: (plaudFolder) => set({ plaudFolder }),
       setPlaudSinceDays: (plaudSinceDays) => set({ plaudSinceDays }),
       setPlaudSyncIntervalMins: (plaudSyncIntervalMins) => set({ plaudSyncIntervalMins }),
+      setCloudSyncForVault: (vaultPath, cfg) => set((s) => {
+        const next = { ...s.cloudSyncByVault };
+        if (cfg) next[vaultPath] = cfg; else delete next[vaultPath];
+        return { cloudSyncByVault: next };
+      }),
+      setCloudSyncIntervalMins: (cloudSyncIntervalMins) => set({ cloudSyncIntervalMins }),
+      setCloudSyncGoogleClientId: (cloudSyncGoogleClientId) => set({ cloudSyncGoogleClientId: cloudSyncGoogleClientId.trim() }),
+      setCloudSyncOneDriveClientId: (cloudSyncOneDriveClientId) => set({ cloudSyncOneDriveClientId: cloudSyncOneDriveClientId.trim() }),
       setWebhookEnabled: (webhookEnabled) => set({ webhookEnabled }),
       setWebhookPort: (webhookPort) => set({ webhookPort }),
       setWebhookFolder: (webhookFolder) => set({ webhookFolder }),
@@ -1609,6 +1636,10 @@ export const useStore = create<GrimoireState>()(
         plaudFolder: s.plaudFolder,
         plaudSinceDays: s.plaudSinceDays,
         plaudSyncIntervalMins: s.plaudSyncIntervalMins,
+        cloudSyncByVault: s.cloudSyncByVault,
+        cloudSyncIntervalMins: s.cloudSyncIntervalMins,
+        cloudSyncGoogleClientId: s.cloudSyncGoogleClientId,
+        cloudSyncOneDriveClientId: s.cloudSyncOneDriveClientId,
         webhookEnabled: s.webhookEnabled,
         webhookPort: s.webhookPort,
         webhookFolder: s.webhookFolder,
