@@ -68,7 +68,8 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then
             for app in release/mac/Grimoire.app release/mac-arm64/Grimoire.app; do
               echo "== $app"
-              codesign --verify --deep --strict "$app" && echo "signature OK"
+              codesign --verify --deep --strict "$app"
+              echo "signature OK"
               find "$app" -name "*.node" -not -path "*/prebuilds/*" -print0 | xargs -0 lipo -info
               ls "$app"/Contents/Resources/app.asar.unpacked/node_modules/better-sqlite3/prebuilds/ 2>/dev/null || true
             done
