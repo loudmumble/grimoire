@@ -99,6 +99,16 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "trash:restore",
   "trash:empty",
   "create_file_exclusive",
+  // Cloud sync (Google Drive / OneDrive) and iCloud Drive helpers
+  "cloud:fs-list",
+  "cloud:fs-stat",
+  "cloud:fs-read",
+  "cloud:fs-write",
+  "cloud:fs-trash",
+  "cloud:http",
+  "icloud:info",
+  "icloud:prepare-parent",
+  "icloud:download",
   "app:drain-pending-uris",
   "app:uri-not-ready",
 ]);

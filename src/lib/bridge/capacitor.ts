@@ -845,6 +845,7 @@ async function exportMarkdown(args: Record<string, unknown>): Promise<void> {
 const VAULT_MUTATING_CMDS = new Set([
   "write_file", "create_file_exclusive", "delete_file", "rename_file", "move_file", "create_folder",
   "rename_folder", "delete_folder", "copy_folder", "copy_file_to_vault", "write_binary_to_vault",
+  "cloud:fs-write", "cloud:fs-trash",
 ]);
 
 export class CapacitorBridge implements IBridge {
@@ -901,6 +902,19 @@ export class CapacitorBridge implements IBridge {
       // Desktop-only backstop control; Android has no force-close timer.
       case "window:cancel-close": return undefined as T;
       case "vault:create": return createVault(a) as T;
+
+      // ── Cloud sync (Google Drive / OneDrive) ──
+      case "cloud:fs-list":
+      case "cloud:fs-stat":
+      case "cloud:fs-read":
+      case "cloud:fs-write":
+      case "cloud:fs-trash":
+      case "cloud:http":
+      case "icloud:info":
+      case "icloud:download": {
+        const { mobileCloudCommand } = await import("./mobileCloud");
+        return (await mobileCloudCommand(cmd, a)) as T;
+      }
 
       // ── On-device Git (isomorphic-git over @capacitor/filesystem, lazy-loaded) ──
       case "git_status":

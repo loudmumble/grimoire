@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as url from "url";
 import { registerVaultHandlers } from "./ipc/vault";
+import { registerCloudSyncHandlers } from "./ipc/cloudSync";
 import { registerClipboardHandlers } from "./ipc/clipboard";
 import { registerGitHandlers } from "./ipc/git";
 import { registerAIHandlers } from "./ipc/ai";
@@ -388,6 +389,7 @@ app.whenReady().then(() => {
   registerMailHandlers();
   registerAgentBridgeHandlers();
   registerHistoryHandlers();
+  registerCloudSyncHandlers();
 
   ipcMain.handle("app:drain-pending-uris", (event) => {
     const id = event.sender.id;

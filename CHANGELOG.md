@@ -6,6 +6,8 @@ All notable changes to Grimoire are documented in this file.
 
 ### Added
 - **Context menus match Obsidian again.** Export to PDF is back in the file explorer, editor (Edit, Source and Vim) and Reading mode menus. Tabs gained Close others, Close tabs to the right, Close all and the full note menu. Right-clicking a wikilink or web link offers Open link, Open in new tab, Open to the right, Open in new window and Copy link (or Create note for a missing note). Folders gained New canvas.
+- **Cloud sync with Google Drive and OneDrive** (Settings > Cloud Sync) on desktop, Android and iOS. Two-way, runs on open, on a timer and when you return to the app. When a note changes on two devices, both versions are kept, and notes with unsaved edits are never overwritten. Deletes go to the trash or recycle bin, and a sync that would delete much of the vault stops and asks first. Needs a free app registration under your own Google or Microsoft account (see docs/CLOUD_SYNC.md).
+- **iCloud Drive vaults on Mac and Windows**: create a vault in iCloud Drive from Settings > Cloud Sync. On macOS, files iCloud has offloaded are downloaded when the vault opens.
 - **Reading mode settings** (Settings > Editor > Reading mode): match the editor, or set Reading mode's own font size, line height and paragraph spacing.
 
 ### Fixed
