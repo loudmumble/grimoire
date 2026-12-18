@@ -38,7 +38,7 @@ export default function WelcomeScreen({ onOpenVault, onNewVault, onSelectVault, 
   }
 
   function folderName(path: string): string {
-    return path.split("/").pop() ?? path;
+    return path.split(/[/\\]/).pop() || path;
   }
 
   return (

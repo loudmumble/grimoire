@@ -302,17 +302,21 @@ export function registerSystemHandlers(getMainWindow: () => BrowserWindow | null
   // Shell: open in explorer (vault/dialog paths only)
   ipcMain.handle("show_in_explorer", async (_event, args: { path: string }) => {
     assertAllowedPath(args.path, "Path");
-    shell.showItemInFolder(args.path);
+    // The renderer joins vault + relative path with "/"; Explorer wants native separators.
+    shell.showItemInFolder(path.normalize(args.path));
   });
 
   // Shell: open in default app (vault/dialog non-executable paths only)
   ipcMain.handle("open_in_default_app", async (_event, args: { path: string }) => {
     assertAllowedPath(args.path, "Path");
-    const ext = path.extname(args.path).toLowerCase();
+    // Normalize first so the extension check sees the same path the shell opens
+    // (e.g. "payload.exe\\." normalizes to "payload.exe").
+    const target = path.normalize(args.path);
+    const ext = path.extname(target).toLowerCase();
     if (BLOCKED_OPEN_EXTS.has(ext)) {
       throw new Error(`Refusing to execute file type: ${ext}`);
     }
-    await shell.openPath(args.path);
+    await shell.openPath(target);
   });
 
   // Per-vault file watcher management so multiple windows on different vaults

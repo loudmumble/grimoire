@@ -62,37 +62,43 @@ console.log(`  Platform: ${platform}/${arch}`);
 console.log(`  Target: ${config.target || "native"}`);
 console.log(`  Output: ${config.libName}`);
 
-// Build the Rust library
-const cargoArgs = [
-  "build",
-  "--release",
-  "--features",
-  "napi",
-  "--lib",
-];
-if (config.target) {
-  cargoArgs.push("--target", config.target);
+// Build the Rust library.
+//
+// On macOS with MAC_UNIVERSAL=1 (set by the release workflow) the module is
+// built for both Apple Silicon and Intel and merged with lipo, because
+// electron-builder packages the x64 and arm64 apps from one host and both get
+// the same grimoire_rust.node. Needs: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+const macUniversal = !isCross && platform === "darwin" && process.env.MAC_UNIVERSAL === "1";
+const MAC_TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+
+function cargoBuild(targetTriple) {
+  const cargoArgs = ["build", "--release", "--features", "napi", "--lib"];
+  if (targetTriple) cargoArgs.push("--target", targetTriple);
+  console.log(`  Command: cargo ${cargoArgs.join(" ")}`);
+  execFileSync("cargo", cargoArgs, { cwd: RUST_DIR, stdio: "inherit" });
+  const dir = targetTriple
+    ? join(RUST_DIR, "target", targetTriple, "release")
+    : join(RUST_DIR, "target", "release");
+  return join(dir, config.libName);
 }
 
-console.log(`  Command: cargo ${cargoArgs.join(" ")}`);
-
+let srcLib;
 try {
-  execFileSync("cargo", cargoArgs, {
-    cwd: RUST_DIR,
-    stdio: "inherit",
-  });
-} catch {
-  console.error("Rust build failed. Continuing without native module.");
+  if (macUniversal) {
+    const libs = MAC_TARGETS.map((t) => cargoBuild(t));
+    const missing = libs.find((l) => !existsSync(l));
+    if (missing) throw new Error(`Built library not found at ${missing}`);
+    srcLib = join(RUST_DIR, "target", config.libName);
+    execFileSync("lipo", ["-create", "-output", srcLib, ...libs], { stdio: "inherit" });
+    console.log(`  Universal (arm64 + x86_64): ${srcLib}`);
+  } else {
+    srcLib = cargoBuild(config.target);
+  }
+} catch (err) {
+  console.error("Rust build failed. Continuing without native module.", err instanceof Error ? err.message : "");
   console.error("AI features (semantic search) will fall back to JavaScript implementation.");
   process.exit(0); // Don't fail the whole build — JS fallback exists
 }
-
-// Find the built library
-const targetDir = config.target
-  ? join(RUST_DIR, "target", config.target, "release")
-  : join(RUST_DIR, "target", "release");
-
-const srcLib = join(targetDir, config.libName);
 
 if (!existsSync(srcLib)) {
   console.error(`Built library not found at ${srcLib}`);
