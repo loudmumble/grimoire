@@ -1867,9 +1867,6 @@ function App() {
     }
   }, [notesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Per-note last-saved content (split panes mean two notes can be in flight).
-  const lastSavedContent = useRef<Map<string, string>>(new Map());
-
   // Generalised content-change handler keyed by noteId — used by BOTH the main
   // editor and the split (reference) pane so each saves its own note.
   const handleContentChangeForNote = useCallback(
@@ -1910,25 +1907,6 @@ function App() {
         const contentToSave = useStore.getState().noteContent.get(noteId);
         if (contentToSave === undefined) { saveTimers.current.delete(noteId); return; }
 
-        if (contentToSave === lastSavedContent.current.get(noteId)) {
-          // Probably on disk already (Ctrl+S got there first). Check: another
-          // program may have changed the file since we last saved this text.
-          const onDisk = await readNote(vaultPath, note.path).catch(() => null);
-          if (saveTimers.current.get(noteId) !== timer) return; // edited again meanwhile
-          // Renamed, deleted or another vault opened meanwhile: the answer is
-          // about a file this note no longer is.
-          const now = useStore.getState();
-          if (now.vaultPath !== vaultPath || now.notes.find((n) => n.id === noteId)?.path !== note.path) {
-            saveTimers.current.delete(noteId);
-            return;
-          }
-          if (onDisk === contentToSave) {
-            saveTimers.current.delete(noteId);
-            if (useStore.getState().noteContent.get(noteId) === contentToSave) markSaved(noteId);
-            return;
-          }
-        }
-
         const words = contentToSave.trim().split(/\s+/).filter(Boolean).length;
         updateNote(noteId, { wordCount: words });
 
@@ -1944,7 +1922,6 @@ function App() {
         }
         // Another vault opened during the write: this id is now a different note.
         if (useStore.getState().vaultPath !== vaultPath) return;
-        lastSavedContent.current.set(noteId, contentToSave);
         useStore.getState().setNoteMetaFromContent(noteId, contentToSave);
         // Only clear the dirty flag if nothing new was typed during the write.
         const after = useStore.getState();
@@ -1990,7 +1967,6 @@ function App() {
         addToastRef.current?.(`Couldn't save "${note.title}": ${err instanceof Error ? err.message : String(err)}`, "error", 8000);
         return;
       }
-      lastSavedContent.current.set(effectiveNoteId, content);
       useStore.getState().setNoteMetaFromContent(effectiveNoteId, content);
       markSaved(effectiveNoteId);
     }
