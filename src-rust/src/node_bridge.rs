@@ -1,5 +1,3 @@
-#![cfg(feature = "napi")]
-
 use napi_derive::napi;
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ThreadsafeFunction, ErrorStrategy, ThreadsafeFunctionCallMode};
@@ -28,7 +26,7 @@ pub async fn rust_search_vault(
     let result = tokio::task::spawn_blocking(move || {
         search_vault(vault, query, case_sensitive, max_results)
     }).await.map_err(|e| Error::from_reason(e.to_string()))?;
-    result.map_err(|e| Error::from_reason(e)).and_then(|r| serde_json::to_value(r).map_err(|e| Error::from_reason(e.to_string())))
+    result.map_err(Error::from_reason).and_then(|r| serde_json::to_value(r).map_err(|e| Error::from_reason(e.to_string())))
 }
 
 /// Embedding count for notes that still exist, and the vault's note count.
@@ -49,7 +47,7 @@ pub async fn rust_build_search_index(vault: String) -> Result<u32> {
     let result = tokio::task::spawn_blocking(move || {
         build_search_index(vault)
     }).await.map_err(|e| Error::from_reason(e.to_string()))?;
-    result.map_err(|e| Error::from_reason(e)).map(|c| c as u32)
+    result.map_err(Error::from_reason).map(|c| c as u32)
 }
 
 #[napi]
@@ -65,7 +63,7 @@ pub async fn rust_index_vault(
 
     let count = ai_core::index_vault_core(vault, ollama_url, embed_model, reporter)
         .await
-        .map_err(|e| Error::from_reason(e))?;
+        .map_err(Error::from_reason)?;
     
     Ok(count as u32)
 }
@@ -84,7 +82,7 @@ pub async fn rust_semantic_search(
         embed_model,
         query,
         k as usize,
-    ).await.map_err(|e| Error::from_reason(e))?;
+    ).await.map_err(Error::from_reason)?;
     
     serde_json::to_value(results).map_err(|e| Error::from_reason(e.to_string()))
 }

@@ -1,3 +1,6 @@
+// The Node module is the only caller, so without it everything looks unused.
+#![cfg_attr(not(feature = "napi"), allow(dead_code))]
+
 mod commands;
 #[cfg(feature = "napi")]
-mod node_bridge;
+pub mod node_bridge;

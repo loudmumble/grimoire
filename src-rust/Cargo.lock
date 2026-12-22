@@ -274,7 +274,6 @@ dependencies = [
 name = "grimoire"
 version = "1.2.3"
 dependencies = [
- "base64",
  "napi",
  "napi-derive",
  "reqwest",

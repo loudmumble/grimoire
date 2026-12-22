@@ -1,5 +1,4 @@
 use serde::Serialize;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
@@ -225,60 +224,6 @@ async fn get_embedding(url: &str, model: &str, text: &str) -> Result<Vec<f32>, S
     }
     
     Err(last_err)
-}
-
-async fn generate_text(url: &str, model: &str, prompt: &str) -> Result<String, String> {
-    let client = get_client();
-    
-    let is_llamacpp = url.contains("11435") || url.contains("llama.cpp");
-    
-    let (endpoint, payload) = if is_llamacpp {
-        (
-            format!("{}/v1/chat/completions", url),
-            serde_json::json!({
-                "model": model,
-                "messages": [{"role": "user", "content": prompt}],
-                "stream": false,
-                "temperature": 0.7,
-                "max_tokens": 4096
-            })
-        )
-    } else {
-        (
-            format!("{}/api/generate", url),
-            serde_json::json!({
-                "model": model,
-                "prompt": prompt,
-                "stream": false
-            })
-        )
-    };
-    
-    let resp = client
-        .post(&endpoint)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("LLM request failed: {}", e))?;
-    
-    let resp_json: serde_json::Value = resp.json().await
-        .map_err(|e| format!("LLM response parse failed: {}", e))?;
-    
-    let text = if is_llamacpp {
-        resp_json
-            .get("choices")
-            .and_then(|c| c.as_array())
-            .and_then(|a| a.first())
-            .and_then(|c| c.get("message"))
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_str())
-            .unwrap_or("")
-            .to_string()
-    } else {
-        resp_json.get("response").and_then(|v| v.as_str()).unwrap_or("").to_string()
-    };
-    
-    Ok(text)
 }
 
 // ─── index_vault ─────────────────────────────────────────────────────────────

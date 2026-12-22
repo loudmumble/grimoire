@@ -94,11 +94,15 @@ jobs:
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      # The build that ships. Also reports code the app never calls.
+      - name: Run clippy on the Node module
+        run: cargo clippy --all-targets --features napi -- -D warnings
+
   e2e-linux:
     name: Electron E2E Smoke Tests (Linux)
     runs-on: ubuntu-latest
-    # Not the rust job: its clippy step was red, which skipped these tests on
-    # every pull request. The native module is built below either way.
+    # Not the rust job: a red lint there would skip these tests, as it did for
+    # weeks. The native module is built below either way.
     needs: [web-and-electron]
     steps:
       - uses: actions/checkout@v4
