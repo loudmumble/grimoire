@@ -11,8 +11,6 @@ static CURRENT_VAULT: OnceLock<Mutex<PathBuf>> = OnceLock::new();
 struct FileMeta {
     relative: String,
     full_path: PathBuf,
-    modified: SystemTime,
-    size: u64,
 }
 
 fn fuzzy_score(needle: &str, haystack: &str) -> Option<(i64, u32, u32)> {
@@ -108,8 +106,6 @@ impl SearchIndex {
             self.files.push(FileMeta {
                 relative,
                 full_path: p.to_path_buf(),
-                modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                size: meta.len(),
             });
             count += 1;
         }
