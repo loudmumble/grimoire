@@ -150,7 +150,7 @@ add("--- in front of text keeps the text", "foo\n", async ({ prose, kb }) => {
 }, "--- foo\n");
 add("Backspace in a second list paragraph", "- a\n\n  para\n- b\n", async ({ prose, kb }) => {
   await prose.locator("p", { hasText: "para" }).click(); await kb.press("Home"); await kb.press("Backspace");
-}, (s) => /^- a/.test(s) && /\n- b\n$/.test(s) && s.includes("para"));
+}, "- apara\n- b\n");
 add("Ctrl+A then type", "# a\n\n- b\n\n```\nc\n```\n", async ({ prose, kb, mod }) => {
   await prose.locator("h1").click(); await kb.press(`${mod}+a`); await kb.type("new");
 }, "new\n");
