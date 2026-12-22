@@ -94,6 +94,13 @@ describe("cleanContent", () => {
     expect(cleanContent("hi\\! \\![[pic]]\n")).toBe("hi! ![[pic]]\n");
   });
 
+  it("stays fast on a line of many list markers", () => {
+    const line = "-  ".repeat(5000) + "x\n";
+    const start = performance.now();
+    expect(cleanContent(line)).toBe(line);
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it("leaves dashes in front of text alone", () => {
     expect(cleanContent("\\--- foo\n")).toBe("--- foo\n");
   });

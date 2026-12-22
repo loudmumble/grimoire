@@ -53,6 +53,11 @@ export async function launch(name, files, { env = {} } = {}) {
     pageErrors.push(e.message); log("page error:", e.message); });
   await page.waitForLoadState("domcontentloaded");
   await page.locator(".grimoire-sidebar").first().waitFor({ state: "visible", timeout: 20000 });
+  // Keys pressed before the vault is listed get lost on a slow machine.
+  if (Object.keys(files).length > 0) {
+    await page.locator(".grimoire-sidebar").getByText(/^[1-9]\d* notes?$/).first().waitFor({ timeout: 20000 });
+    await page.waitForTimeout(300);
+  }
 
   const mod = process.platform === "darwin" ? "Meta" : "Control";
   const prose = page.locator(".milkdown .grimoire-prose").first();
@@ -123,6 +128,7 @@ export async function launch(name, files, { env = {} } = {}) {
     /** Run one user journey; an exception fails it without ending the suite. */
     async step(label, fn) {
       try { await fn(); } catch (e) {
+        log(String(e?.stack ?? e)); // which line, and what was in the way
         check(false, `${label}: ran without an exception`, String(e?.message ?? e).split("\n")[0]);
         // E2E_SHOTS=<dir> keeps a picture of what was on screen.
         if (process.env.E2E_SHOTS) await page.screenshot({ path: path.join(process.env.E2E_SHOTS, `${label.replace(/\W+/g, "-")}.png`) }).catch(() => {});

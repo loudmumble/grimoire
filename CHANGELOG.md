@@ -23,6 +23,8 @@ All notable changes to Grimoire are documented in this file.
 - **Editing:** the first line of a callout was hidden, `---` didn't make a divider, Shift+Enter and Tab misbehaved in tables, Backspace pulled items out of lists from the middle of the text, right-click acted on the old caret position, and Insert footnote produced a broken footnote.
 - **Source and Vim modes:** Ctrl+B, Ctrl+I and Ctrl+K work in Source mode, and the command palette opens in Vim mode.
 - **Quick Capture** lost the first letters typed, and its shortcut did nothing where system-wide shortcuts aren't available, such as Wayland.
+- **The Bookmarks tab** was partly cut off at the sidebar's default width.
+- **Opening a file in its default app** says so when it fails, instead of doing nothing.
 - **Git panel** shows Git's own explanation when a commit fails.
 - The unsaved dot stayed on after Ctrl+S, the status bar counted 0 words, and a link's hover preview stayed over the next note.
 - **Reading mode looked different from Edit mode.** Rendered notes inherited the editor's `pre-wrap`, so every line break became an extra blank line and notes were about twice as tall. Reading mode now uses the editor's spacing, width and blank-line handling.

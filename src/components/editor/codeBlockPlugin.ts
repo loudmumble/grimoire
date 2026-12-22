@@ -211,7 +211,8 @@ export const editableCodeBlockPlugin = $prose(() =>
             view.focus();
           };
           langInput.addEventListener("keydown", (e) => {
-            if (e.isComposing) return;
+            // 229: some browsers end the composition before the Enter that confirms it.
+            if (e.isComposing || e.keyCode === 229) return;
             if (e.ctrlKey || e.metaKey) {
               // Saving takes the language as typed; copy, select all and so on
               // leave it a draft that Escape can still cancel.

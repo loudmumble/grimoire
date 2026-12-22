@@ -164,7 +164,10 @@ await step("delete", async () => {
 await step("bookmark", async () => {
   await inTree("alpha").click({ button: "right" });
   await pick("Bookmark");
-  await side.getByText(/Bookmarks/).first().click();
+  const edge = async (loc) => { const b = await loc.boundingBox(); return b.x + b.width; };
+  const tab = side.getByRole("button", { name: /^\s*Bookmarks/ });
+  check((await edge(tab)) <= (await edge(side)), "the Bookmarks tab fits in the sidebar");
+  await tab.click();
   await pause(300);
   check((await inTree("alpha").count()) > 0, "a bookmarked note is in the Bookmarks tab");
   await side.getByText("Recent", { exact: true }).first().click();

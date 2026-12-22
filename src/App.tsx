@@ -1915,6 +1915,13 @@ function App() {
           // program may have changed the file since we last saved this text.
           const onDisk = await readNote(vaultPath, note.path).catch(() => null);
           if (saveTimers.current.get(noteId) !== timer) return; // edited again meanwhile
+          // Renamed, deleted or another vault opened meanwhile: the answer is
+          // about a file this note no longer is.
+          const now = useStore.getState();
+          if (now.vaultPath !== vaultPath || now.notes.find((n) => n.id === noteId)?.path !== note.path) {
+            saveTimers.current.delete(noteId);
+            return;
+          }
           if (onDisk === contentToSave) {
             saveTimers.current.delete(noteId);
             if (useStore.getState().noteContent.get(noteId) === contentToSave) markSaved(noteId);

@@ -1634,6 +1634,9 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
     return null;
   }
 
+  // At the default width the icons pushed the Bookmarks tab out of reach.
+  const tabIcons = isMobile || sidebarWidth >= 300;
+
   return (
     <div style={{ ...styles.sidebar, width: isMobile ? "100%" : sidebarWidth }} className="grimoire-sidebar">
       <div style={styles.header}>
@@ -1676,12 +1679,12 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
             style={{ ...styles.tab, ...(view === v ? styles.tabActive : {}) }}
             onClick={() => setView(v)}
           >
-            {v === "folders" && <><Folder size={12} /> Tree</>}
-            {v === "notes" && <><FileText size={12} /> Recent</>}
-            {v === "tags" && <><Hash size={12} /> Tags</>}
+            {v === "folders" && <>{tabIcons && <Folder size={12} />} Tree</>}
+            {v === "notes" && <>{tabIcons && <FileText size={12} />} Recent</>}
+            {v === "tags" && <>{tabIcons && <Hash size={12} />} Tags</>}
             {v === "starred" && (
               <>
-                <Bookmark size={12} /> Bookmarks
+                {tabIcons && <Bookmark size={12} />} Bookmarks
                 {starredNoteIds.length > 0 && <span style={styles.starBadge}>{starredNoteIds.length}</span>}
               </>
             )}
@@ -1922,7 +1925,7 @@ const styles: Record<string, React.CSSProperties> = {
   searchRow: { display: "flex", alignItems: "center", gap: 6, margin: "0 8px 6px", padding: "5px 8px", background: "var(--overlay)", borderRadius: 6 },
   searchInput: { flex: 1, fontSize: 12, color: "var(--text)" },
   clearBtn: { fontSize: 10, color: "var(--muted)", cursor: "pointer", padding: 0 },
-  tabs: { display: "flex", borderBottom: "1px solid var(--overlay)", padding: "0 8px" },
+  tabs: { display: "flex", flexWrap: "wrap", borderBottom: "1px solid var(--overlay)", padding: "0 8px" },
   tab: { display: "flex", alignItems: "center", gap: 4, padding: "5px 7px", fontSize: 11, color: "var(--subtle)", cursor: "pointer", borderBottom: "2px solid transparent" },
   tabActive: { color: "var(--lavender)", borderBottomColor: "var(--lavender)" },
   list: { flex: 1, overflowY: "auto", padding: "4px 0", minHeight: 0 },

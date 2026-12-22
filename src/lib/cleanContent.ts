@@ -36,8 +36,9 @@ const PROTECTED_RE =
 const HTML_OR_AUTOLINK_RE =
   /<(?:[a-zA-Z][a-zA-Z0-9-]*(?:\s+[a-zA-Z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|\/[a-zA-Z][a-zA-Z0-9-]*\s*>|[!?]|[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>|[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+>|(?:pre|script|style|textarea)\b)/y;
 
-/** Everything before the caret on a line that still counts as its start: quote, list and task markers. */
-const LINE_LEAD = String.raw`[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?[ \t>]*)*`;
+/** Everything before the caret on a line that still counts as its start: quote, list and task markers.
+ * No two neighbouring parts match the same character, or long lines take exponential time. */
+const LINE_LEAD = String.raw`[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(?:>[ \t>]*)?)*`;
 const AT_LINE_START_RE = new RegExp(`(?:^|\\n)${LINE_LEAD}$`);
 const LEADING_TAG_OR_SIGN_RE = new RegExp(String.raw`^(${LINE_LEAD})\\(#(?=[^\s#])|[+-](?=[^\s+-]))`, "gm");
 
