@@ -127,6 +127,31 @@ describe("watchVault", { timeout: 30_000 }, () => {
     await seen("add a.md");
   });
 
+  it("keeps watching a folder that was deleted and made again at once", async () => {
+    await start();
+    fs.rmSync(at("sub"), { recursive: true });
+    write("sub/deep/c.md", "again");
+    await pause(1500);
+    events = [];
+    write("sub/deep/c.md", "changed");
+    await seen("change sub/deep/c.md");
+  });
+
+  it("follows a note that is replaced by a link", async (ctx) => {
+    fs.writeFileSync(path.join(root, "single.md"), "s");
+    await start();
+    fs.unlinkSync(at("a.md"));
+    try {
+      fs.symlinkSync(path.join(root, "single.md"), at("a.md"));
+    } catch {
+      ctx.skip(); // Windows needs a privilege for this
+    }
+    await seen("change a.md");
+    events = [];
+    fs.writeFileSync(path.join(root, "single.md"), "changed");
+    await seen("change a.md");
+  });
+
   it("ignores skipped folders and stays quiet after close", async () => {
     const w = await start();
     write("node_modules/x.md", "y");

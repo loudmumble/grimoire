@@ -17,6 +17,7 @@ use super::note_meta::{extract_note_meta, NoteMeta};
 use super::SKIP_DIRS;
 
 const MAX_DEPTH: usize = 12;
+/// For the file list only.
 const MAX_FILES: usize = 1_000_000;
 /// Longest text Node can hold in a string; it skips longer notes too.
 const MAX_NOTE_BYTES: u64 = 0x1fff_ffe8;
@@ -112,7 +113,7 @@ impl Walk<'_> {
         let mut entries: Vec<_> = entries.flatten().collect();
         entries.sort_by_key(|e| e.file_name()); // Node's readdir sorts too
         for entry in entries {
-            if self.files.len() >= MAX_FILES {
+            if !self.resolve_all && self.files.len() >= MAX_FILES {
                 return;
             }
             let Ok(kind) = entry.file_type() else { continue };
@@ -188,7 +189,7 @@ pub fn list_vault_files(
         let meta = fs::metadata(&f.full).ok()?;
         Some(entry(f, modified_ms(&meta), meta.len(), false))
     });
-    files.sort_by_key(|f| std::cmp::Reverse(f.modified));
+    files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
     let mut entries: Vec<VaultEntry> = found.dirs.iter().map(|d| entry(d, 0, 0, true)).collect();
     entries.append(&mut files);
     Ok(entries)

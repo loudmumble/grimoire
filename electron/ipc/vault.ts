@@ -362,7 +362,7 @@ export function registerVaultHandlers() {
     }
     await walk(vaultRoot, 0);
 
-    entries.sort((a, b) => b.modified - a.modified);
+    entries.sort((a, b) => b.modified - a.modified || (a.path < b.path ? -1 : 1));
     if (entries.length > MAX_VAULT_FILES) {
       console.warn(`Vault has ${entries.length} files, showing ${MAX_VAULT_FILES} most recent.`);
       entries.length = MAX_VAULT_FILES;

@@ -55,6 +55,8 @@ describe("reading a whole vault", () => {
     write("Node_Modules/pkg.md", "x");
     write("section/.git/config", "x");
     write("section/kept.md", "x", 1_700_000_005);
+    write("section/a-tie.md", "x", 1_700_000_005);
+    write("tie.md", "x", 1_700_000_005);
     write("a/b/repo/.git/config", "x");
     write("a/b/repo/skipped.md", "x");
     write("1/2/3/4/5/6/7/8/9/10/11/12/last.md", "x", 1_700_000_004);
@@ -89,7 +91,7 @@ describe("reading a whole vault", () => {
   };
 
   const rustModule = path.resolve(__dirname, "../../../grimoire_rust.node");
-  it.skipIf(!fs.existsSync(rustModule))("gives the same result from Rust and TypeScript", async () => {
+  it.skipIf(!fs.existsSync(rustModule) && !process.env.REQUIRE_RUST)("gives the same result from Rust and TypeScript", async () => {
     const rust = createRequire(import.meta.url)(rustModule) as Record<string, unknown>;
     // Without these the handlers would quietly use TypeScript for both runs.
     expect(rust.rustListVaultFiles).toBeTypeOf("function");
@@ -108,17 +110,17 @@ describe("reading a whole vault", () => {
     const linked = canLink ? ["link/linked.md"] : [];
     const deep = "1/2/3/4/5/6/7/8/9/10/11/12/last.md";
     expect(files(fallback.lists[0])).toEqual([
-      "new.md", "page.html", "old.MD", "Ünïcode/😀 note.md", "section/kept.md", deep, ...linked,
+      "new.md", "page.html", "old.MD", "Ünïcode/😀 note.md", "section/a-tie.md", "section/kept.md", "tie.md", deep, ...linked,
     ]);
     expect(files(fallback.lists[1])).toEqual([
-      "new.md", "pic.png", "page.html", "old.MD", "no-extension", "Ünïcode/😀 note.md", "section/kept.md", deep, ...linked,
+      "new.md", "pic.png", "page.html", "old.MD", "no-extension", "Ünïcode/😀 note.md", "section/a-tie.md", "section/kept.md", "tie.md", deep, ...linked,
     ]);
     expect(files(fallback.lists[2])).toContain(".private/deep.md");
     expect(files(fallback.lists[3])).toContain(".hidden.md");
     expect(fallback.lists[0].find((e) => e.path === "old.MD")).toMatchObject({ modified: 1_700_000_100_500, size: 10 });
     expect(fallback.lists[0].filter((e) => e.is_dir).map((e) => e.path)).toEqual(expect.arrayContaining(["empty", "a/b"]));
     expect(fallback.meta.map(([p]) => p).sort()).toEqual(
-      ["new.md", "old.MD", "Ünïcode/😀 note.md", "section/kept.md", deep, ...linked].sort(),
+      ["new.md", "old.MD", "Ünïcode/😀 note.md", "section/a-tie.md", "section/kept.md", "tie.md", deep, ...linked].sort(),
     );
   });
 });

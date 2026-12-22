@@ -24,15 +24,18 @@ export interface VaultWatcher {
 interface Options {
   /** Skip this vault-relative path and everything below it. */
   ignored: (relative: string) => boolean;
+  /** A "change" of the vault folder itself means: anything may have changed. */
   onEvent: (event: WatchEvent, fullPath: string) => void;
 }
 
-/** Folder levels below the vault, the same as list_vault_files. */
-const MAX_DEPTH = 12;
+/** Folder levels below the vault that are watched. */
+const MAX_DEPTH = 8;
 /** How long a path must be gone before it counts as deleted, not replaced. */
 const REPLACE_MS = 100;
 /** How long a file must stay unchanged before it counts as fully written. */
 const SETTLE_MS = 500;
+/** Pause before reopening a watch the system gave up on. */
+const REOPEN_MS = 5000;
 /** Linux has no tree-wide watch: Node imitates it with one watch per file. */
 const WATCHES_TREES = process.platform === "darwin" || process.platform === "win32";
 
@@ -75,15 +78,24 @@ export function watchVault(root: string, { ignored, onEvent }: Options): VaultWa
       const isDir = dirs.has(target);
       // A linked file: Windows would watch the link itself, not what it points to.
       const w = fs.watch(isDir ? target : fs.realpathSync(target), { recursive }, (_type, name) => {
-        // Without a name (events were dropped), look at the whole folder again.
-        touch(isDir && name ? path.join(target, name.toString()) : target);
+        if (!isDir) touch(target);
+        else if (name) touch(path.join(target, name.toString()));
+        else refresh(target, false).catch(warn); // events were dropped
       });
       w.on("error", (err) => {
         // Windows reports this when the watched folder is deleted.
         w.close();
         if (watches.get(target) === w) watches.delete(target);
-        if (fs.existsSync(target)) warn(err);
-        else touch(target);
+        if (!fs.existsSync(target)) {
+          touch(target);
+          return;
+        }
+        warn(err);
+        setTimeout(() => {
+          if (closed || watches.has(target)) return;
+          if (dirs.has(target)) refresh(target, true).catch(warn);
+          else touch(target);
+        }, REOPEN_MS).unref();
       });
       watches.set(target, w);
     } catch (err) {
@@ -127,7 +139,7 @@ export function watchVault(root: string, { ignored, onEvent }: Options): VaultWa
       siblings.set(path.basename(full), "file");
       // A watch on a linked file is lost when its target is replaced.
       if (watches.has(full)) openWatch(full, false);
-      else if (!known) await watchIfLinked(full);
+      else await watchIfLinked(full);
       if (closed || (known && reported.get(full) === state)) return;
       reported.set(full, state);
       onEvent(known ? "change" : "add", full);
@@ -139,7 +151,9 @@ export function watchVault(root: string, { ignored, onEvent }: Options): VaultWa
     // Gone, or replaced by the other kind.
     if (known && !(known === "dir" && isDir)) remove(full, known);
     if (isDir) {
-      if (dirs.has(full)) await scan(full, false);
+      // A folder with its own watch may be a new one under the old name, and
+      // the watch would still be on the old one. Such events are rare.
+      if (dirs.has(full)) await (hasOwnWatch(full) ? refresh(full, true) : scan(full, false));
       else if (!siblings) touch(path.dirname(full)); // its scan finds this one
       else await addDir(full, false);
     } else if (stat?.isFile()) {
@@ -161,6 +175,20 @@ export function watchVault(root: string, { ignored, onEvent }: Options): VaultWa
     watches.delete(full);
     reported.delete(full);
     if (!closed) onEvent(kind === "dir" ? "unlinkDir" : "unlink", full);
+  }
+
+  const hasOwnWatch = (dir: string) => !WATCHES_TREES || dir === base || followed.has(dir);
+
+  /** Look at a folder and everything below it again after missing events. */
+  async function refresh(top: string, reopen: boolean): Promise<void> {
+    for (const dir of [...dirs.keys()]) {
+      if (closed) return;
+      if (dir !== top && !dir.startsWith(top + path.sep)) continue;
+      if (reopen && hasOwnWatch(dir)) openWatch(dir, WATCHES_TREES);
+      await scan(dir, false);
+    }
+    // Known files may have changed too, and only the file list has their times.
+    if (!closed) onEvent("change", base);
   }
 
   async function watchIfLinked(full: string): Promise<void> {
