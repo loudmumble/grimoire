@@ -76,6 +76,12 @@ await step("files inside notes", async () => {
     await view.getByText("the note").click();
     check(await until(() => page.getByText("deep body").first().isVisible()), `${name}: a .md link opens the note`);
   }
+  await t.app.evaluate(({ shell }) => { shell.openPath = async () => "no application found"; });
+  await tree.getByText("doc one.zip", { exact: true }).first().click();
+  const alert = page.getByText(/Couldn't open "doc one\.zip"/);
+  check(await until(() => alert.isVisible()), "a file that no app opens says so");
+  await kb.press("Enter");
+  await until(async () => !(await alert.isVisible()));
 });
 
 await step("PDF", async () => {

@@ -943,8 +943,11 @@ export class CapacitorBridge implements IBridge {
       case "open_in_default_app": {
         const target = (a.path as string) ?? "";
         if (target) {
+          // A missing file rejects, as on desktop, so callers can say so.
+          // Share also rejects when the user closes its sheet: not a failure.
+          await Filesystem.stat({ path: target, directory: VAULT_DIR });
+          const uri = await Filesystem.getUri({ path: target, directory: VAULT_DIR });
           try {
-            const uri = await Filesystem.getUri({ path: target, directory: VAULT_DIR });
             await Share.share({ url: uri.uri, dialogTitle: "Open with…" });
           } catch (err) {
             console.warn("CapacitorBridge: open_in_default_app failed:", err);

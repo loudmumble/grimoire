@@ -3,7 +3,8 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { AIRoleConfig, ModelTuningOptions, ProviderType } from "@/lib/aiClient";
 import { invoke } from "@/lib/bridge";
-import { opensInGrimoire } from "@/lib/fileTypes";
+import { openInDefaultAppFailed, opensInGrimoire } from "@/lib/fileTypes";
+import { appAlert } from "@/components/ui/AppDialog";
 import { loadGlobalConfig, saveGlobalConfig } from "@/lib/globalConfig";
 import { createFileStorage } from "@/lib/fileStorage";
 import { extractNoteMeta, type NoteMeta } from "@/lib/noteMeta";
@@ -1190,7 +1191,10 @@ export const useStore = create<GrimoireState>()(
         const { vaultPath, notes } = get();
         const path = notes.find((n) => n.id === noteId)?.path;
         if (vaultPath && path && !opensInGrimoire(path)) {
-          void invoke("open_in_default_app", { path: `${vaultPath}/${path}` }).catch(console.error);
+          void invoke("open_in_default_app", { path: `${vaultPath}/${path}` }).catch((err) => {
+            console.error("Open in default app error:", err);
+            void appAlert(openInDefaultAppFailed(path));
+          });
           return;
         }
         if (get().openNotesInNewTab) {

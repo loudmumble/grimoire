@@ -1,5 +1,6 @@
 import { invoke } from "@/lib/bridge";
 import { useStore } from "@/store";
+import { openInDefaultAppFailed } from "@/lib/fileTypes";
 import { appAlert } from "@/components/ui/AppDialog";
 
 /**
@@ -62,5 +63,5 @@ export async function openVaultFileLink(href: string, fromNoteId: string): Promi
       // Not there: try the next place it could be.
     }
   }
-  void appAlert(`Couldn't open "${target}". The file isn't in this vault, or it is a type Grimoire doesn't launch.`);
+  void appAlert(openInDefaultAppFailed(target));
 }

@@ -75,3 +75,8 @@ export function buildRenamedPath(currentPath: string, newTitle: string): string 
   }
   return `${dir}${safeTitle}${ext}`;
 }
+
+/** What to tell the user when the default app can't be started for `path`. */
+export function openInDefaultAppFailed(path: string): string {
+  return `Couldn't open "${path}". The file may be missing, have no default app, or be a type Grimoire doesn't launch.`;
+}
