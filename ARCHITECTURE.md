@@ -73,11 +73,13 @@ Mermaid and LaTeX blocks additionally show a live rendered preview below the fen
 ### 6. Rust Native Modules
 
 Performance-critical operations are offloaded to Rust via NAPI-RS (desktop only):
-- **Vault Indexing**: Fast filesystem crawling with configurable hidden file/folder visibility
+- **Opening a vault**: the file list and every note's metadata (`vault_scan.rs`, `note_meta.rs`). `electron/ipc/vault.ts` and `noteMeta.ts` hold the same logic as a fallback; change both together. `src-rust/tests/note_meta_cases.json` is checked against both.
 - **Full-Text Search**: Indexed search across thousands of markdown files
 - **Semantic Search**: Ollama embeddings with SQLite vector store
 
 Android uses TypeScript ports in `src/lib/bridge/mobileSearch.ts`, `mobileEmbeddings.ts`, and lazy-loaded `mobileGit.ts` (`isomorphic-git` over `@capacitor/filesystem`) — no Rust on mobile.
+
+Outside changes are picked up by `electron/ipc/vaultWatcher.ts`: one watch per vault on macOS and Windows, one per folder on Linux.
 
 ### 5. State Management (Zustand)
 

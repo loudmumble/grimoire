@@ -1,11 +1,11 @@
 import { ipcMain, dialog, shell, BrowserWindow, safeStorage } from "electron";
-import * as chokidar from "chokidar";
 import * as path from "path";
 import * as os from "os";
 import * as fs from "fs";
 import * as fsp from "fs/promises";
 import * as crypto from "crypto";
 import { invalidateSearchIndex } from "./vault";
+import { watchVault, type VaultWatcher } from "./vaultWatcher";
 import { registerSecondaryWindow } from "./vaultLock";
 import { attachCloseGuard, attachWindowSecurity } from "../windowGuard";
 import {
@@ -64,7 +64,7 @@ const SKIP_DIRS = [
 ];
 
 interface WatcherEntry {
-  watcher: chokidar.FSWatcher;
+  watcher: VaultWatcher;
   subscribers: Set<number>;
   batchTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -345,26 +345,12 @@ export function registerSystemHandlers(getMainWindow: () => BrowserWindow | null
       return;
     }
 
-    const root = args.path;
-    const ignored = (p: string) => {
-      const rel = path.relative(root, p);
-      if (!rel || rel.startsWith("..")) return false;
-      return rel.split(/[\\/]/).some((seg) => seg.startsWith(".") || SKIP_DIRS.includes(seg));
-    };
-
-    const w = chokidar.watch(args.path, {
-      ignoreInitial: true,
-      depth: 8,
-      ignored,
-      awaitWriteFinish: { stabilityThreshold: 500 },
-    });
-
-    const entry: WatcherEntry = { watcher: w, subscribers: new Set([id]), batchTimer: null };
-    watchers.set(key, entry);
-    event.sender.once("destroyed", () => { void unsubscribeAll(id); });
+    const root = key;
+    const ignored = (rel: string) =>
+      rel.split(/[\\/]/).some((seg) => seg.startsWith(".") || SKIP_DIRS.includes(seg));
 
     let pendingChanges: { event: string; path: string }[] = [];
-    w.on("all", (ev, changedPath) => {
+    const onEvent = (ev: string, changedPath: string) => {
       invalidateSearchIndex();
       const rel = path.relative(root, changedPath).replace(/\\/g, "/");
       pendingChanges.push({ event: ev, path: rel });
@@ -379,7 +365,11 @@ export function registerSystemHandlers(getMainWindow: () => BrowserWindow | null
           }
         }
       }, 250);
-    });
+    };
+
+    const entry: WatcherEntry = { watcher: watchVault(root, { ignored, onEvent }), subscribers: new Set([id]), batchTimer: null };
+    watchers.set(key, entry);
+    event.sender.once("destroyed", () => { void unsubscribeAll(id); });
   });
 
   ipcMain.handle("watcher:stop", async (event) => {
@@ -397,7 +387,7 @@ async function unsubscribeFrom(key: string, id: number): Promise<void> {
     entry.batchTimer = null;
   }
   watchers.delete(key);
-  await entry.watcher.close();
+  entry.watcher.close();
 }
 
 async function unsubscribeAll(id: number): Promise<void> {
@@ -412,7 +402,7 @@ export function cleanupWatcher() {
       clearTimeout(entry.batchTimer);
       entry.batchTimer = null;
     }
-    void entry.watcher.close();
+    entry.watcher.close();
     watchers.delete(key);
   }
 }

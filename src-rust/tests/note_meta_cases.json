@@ -1,0 +1,539 @@
+[
+ {
+  "content": "",
+  "meta": {
+   "tags": [],
+   "wordCount": 0,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": ""
+  }
+ },
+ {
+  "content": "---\ntitle: Project X\nstatus: In-Progress\ntags: [work, \"urgent\"]\naliases:\n  - PX\n  - 'Proj X'\n---\n# Project X\n\nLinks: [[Alpha]], [[Beta#Goals|goals]], ![[Diagram.png]] and [[Alpha]] again, [[Gamma^b1]].\n- [ ] write spec #planning\n- [x] kickoff\n  * [ ] nested task\n```\n- [ ] not a task #nottag [[NotALink]]\n```",
+  "meta": {
+   "tags": [
+    "work",
+    "urgent",
+    "planning"
+   ],
+   "wordCount": 25,
+   "tasks": [
+    {
+     "line": 11,
+     "text": "write spec #planning",
+     "done": false
+    },
+    {
+     "line": 12,
+     "text": "kickoff",
+     "done": true
+    },
+    {
+     "line": 13,
+     "text": "nested task",
+     "done": false
+    }
+   ],
+   "links": [
+    "Alpha",
+    "Beta",
+    "Diagram.png",
+    "Gamma"
+   ],
+   "frontmatter": {
+    "title": "Project X",
+    "status": "In-Progress",
+    "tags": "work, urgent",
+    "aliases": "PX, Proj X"
+   },
+   "status": "in-progress",
+   "snippet": "# Project X Links: [[Alpha]], [[Beta#Goals|goals]], ![[Diagram.png]] and [[Alpha]] again, [[Gamma^b1]]. - [ ] write spec #planning - [x] kickoff * [ ] nested task ``` - [ ] not a task #nottag [[NotALi"
+  }
+ },
+ {
+  "content": "---\r\ntitle: Project X\r\nstatus: In-Progress\r\ntags: [work, \"urgent\"]\r\naliases:\r\n  - PX\r\n  - 'Proj X'\r\n---\r\n# Project X\r\n\r\nLinks: [[Alpha]], [[Beta#Goals|goals]], ![[Diagram.png]] and [[Alpha]] again, [[Gamma^b1]].\r\n- [ ] write spec #planning\r\n- [x] kickoff\r\n  * [ ] nested task\r\n```\r\n- [ ] not a task #nottag [[NotALink]]\r\n```",
+  "meta": {
+   "tags": [
+    "work",
+    "urgent",
+    "planning"
+   ],
+   "wordCount": 25,
+   "tasks": [
+    {
+     "line": 11,
+     "text": "write spec #planning",
+     "done": false
+    },
+    {
+     "line": 12,
+     "text": "kickoff",
+     "done": true
+    },
+    {
+     "line": 13,
+     "text": "nested task",
+     "done": false
+    }
+   ],
+   "links": [
+    "Alpha",
+    "Beta",
+    "Diagram.png",
+    "Gamma"
+   ],
+   "frontmatter": {
+    "title": "Project X",
+    "status": "In-Progress",
+    "tags": "work, urgent",
+    "aliases": "PX, Proj X"
+   },
+   "status": "in-progress",
+   "snippet": "# Project X Links: [[Alpha]], [[Beta#Goals|goals]], ![[Diagram.png]] and [[Alpha]] again, [[Gamma^b1]]. - [ ] write spec #planning - [x] kickoff * [ ] nested task ``` - [ ] not a task #nottag [[NotALi"
+  }
+ },
+ {
+  "content": "no frontmatter #tag [[Link]]",
+  "meta": {
+   "tags": [
+    "tag"
+   ],
+   "wordCount": 4,
+   "tasks": [],
+   "links": [
+    "Link"
+   ],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "no frontmatter #tag [[Link]]"
+  }
+ },
+ {
+  "content": "---\ntags: a\n---",
+  "meta": {
+   "tags": [
+    "a"
+   ],
+   "wordCount": 0,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {
+    "tags": "a"
+   },
+   "status": null,
+   "snippet": ""
+  }
+ },
+ {
+  "content": "---\n---\nbody",
+  "meta": {
+   "tags": [],
+   "wordCount": 3,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "--- --- body"
+  }
+ },
+ {
+  "content": "---\n\n---\nbody #x",
+  "meta": {
+   "tags": [
+    "x"
+   ],
+   "wordCount": 2,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "body #x"
+  }
+ },
+ {
+  "content": "---\ntags: a\n--- \nnot closed\n---\nyes",
+  "meta": {
+   "tags": [
+    "a"
+   ],
+   "wordCount": 1,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {
+    "tags": "a"
+   },
+   "status": null,
+   "snippet": "yes"
+  }
+ },
+ {
+  "content": "---\r\ntag: '#one, two'\r\n---\r\nBody\r\n- [X] done\r",
+  "meta": {
+   "tags": [
+    "one",
+    "two"
+   ],
+   "wordCount": 4,
+   "tasks": [
+    {
+     "line": 4,
+     "text": "done",
+     "done": true
+    }
+   ],
+   "links": [],
+   "frontmatter": {
+    "tag": "#one, two"
+   },
+   "status": null,
+   "snippet": "Body - [X] done"
+  }
+ },
+ {
+  "content": "---\ntags:\n- not indented\n  - #indented\nother: 1\n---\n",
+  "meta": {
+   "tags": [
+    "indented"
+   ],
+   "wordCount": 0,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {
+    "tags": "#indented",
+    "other": "1"
+   },
+   "status": null,
+   "snippet": ""
+  }
+ },
+ {
+  "content": "---\nstatus: \"\"\ntags:\n---\ntext",
+  "meta": {
+   "tags": [],
+   "wordCount": 1,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {
+    "status": "",
+    "tags": ""
+   },
+   "status": null,
+   "snippet": "text"
+  }
+ },
+ {
+  "content": "---\n2024: b\nz: 1\n10: c\na: \"\nb: \"q\"\n__proto__: x\nz: again\n---\n",
+  "meta": {
+   "tags": [],
+   "wordCount": 0,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {
+    "10": "c",
+    "2024": "b",
+    "z": "again",
+    "a": "",
+    "b": "q"
+   },
+   "status": null,
+   "snippet": ""
+  }
+ },
+ {
+  "content": "---\nlist: [ 'a b', , \"c\" ]\nempty: []\nopen: [a, b\ntrail: [a] \n---\n",
+  "meta": {
+   "tags": [],
+   "wordCount": 0,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {
+    "list": "a b, c",
+    "empty": "",
+    "open": "[a, b",
+    "trail": "[a]"
+   },
+   "status": null,
+   "snippet": ""
+  }
+ },
+ {
+  "content": "#start #a#b (#no) x#no  #nbsp ﻿#bom #nel #/ #a-b/c_d. ##two # #é #ok!",
+  "meta": {
+   "tags": [
+    "start",
+    "a",
+    "nbsp",
+    "bom",
+    "/",
+    "a-b/c_d",
+    "ok"
+   ],
+   "wordCount": 13,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "#start #a#b (#no) x#no #nbsp #bom #nel #/ #a-b/c_d. ##two # #é #ok!"
+  }
+ },
+ {
+  "content": "[[a]] [[b|c]] [[d#e|f]] [[g^h]] [[#only]] [[|x]] [[ ]] [[ pad ]] [[[tri]] [[un\n]] [[a]b]] [[x#y]z]] [[[[deep]]]] ![[img.png|100]]",
+  "meta": {
+   "tags": [],
+   "wordCount": 18,
+   "tasks": [],
+   "links": [
+    "a",
+    "b",
+    "d",
+    "g",
+    "pad",
+    "[tri",
+    "[[deep",
+    "img.png"
+   ],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "[[a]] [[b|c]] [[d#e|f]] [[g^h]] [[#only]] [[|x]] [[ ]] [[ pad ]] [[[tri]] [[un ]] [[a]b]] [[x#y]z]] [[[[deep]]]] ![[img.png|100]]"
+  }
+ },
+ {
+  "content": "- [ ] \n- [ ]  two spaces\n+ [X] plus\n* [x] star [[Link]] #t\n-[ ] no\n- [y] no\n　- [ ] wide\n1. [ ] no",
+  "meta": {
+   "tags": [
+    "t"
+   ],
+   "wordCount": 30,
+   "tasks": [
+    {
+     "line": 1,
+     "text": " two spaces",
+     "done": false
+    },
+    {
+     "line": 2,
+     "text": "plus",
+     "done": true
+    },
+    {
+     "line": 3,
+     "text": "star [[Link]] #t",
+     "done": true
+    },
+    {
+     "line": 6,
+     "text": "wide",
+     "done": false
+    }
+   ],
+   "links": [
+    "Link"
+   ],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "- [ ] - [ ] two spaces + [X] plus * [x] star [[Link]] #t -[ ] no - [y] no - [ ] wide 1. [ ] no"
+  }
+ },
+ {
+  "content": "- [ ] line separator\n- [ ] carriage\rreturn #t\nok",
+  "meta": {
+   "tags": [
+    "t"
+   ],
+   "wordCount": 11,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "- [ ] line separator - [ ] carriage return #t ok"
+  }
+ },
+ {
+  "content": "```js\n#no\n```\n#yes\n  ```\n[[no]]\n```` \n[[yes]]\ntext ``` inline #inline\n```",
+  "meta": {
+   "tags": [
+    "yes",
+    "inline"
+   ],
+   "wordCount": 6,
+   "tasks": [],
+   "links": [
+    "yes"
+   ],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "```js #no ``` #yes ``` [[no]] ```` [[yes]] text ``` inline #inline ```"
+  }
+ },
+ {
+  "content": "one two　three four\tfive\u000bsix\fseven﻿eight  nine",
+  "meta": {
+   "tags": [],
+   "wordCount": 6,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "one two three four five six seven eight nine"
+  }
+ },
+ {
+  "content": "İSTANBUL ΣΑΣ 😀 #emoji😀 [[😀 Note|x]] café naïve",
+  "meta": {
+   "tags": [
+    "emoji"
+   ],
+   "wordCount": 8,
+   "tasks": [],
+   "links": [
+    "😀 Note"
+   ],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "İSTANBUL ΣΑΣ 😀 #emoji😀 [[😀 Note|x]] café naïve"
+  }
+ },
+ {
+  "content": "---\nstatus: ΣΑΣ İ\n---\n",
+  "meta": {
+   "tags": [],
+   "wordCount": 0,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {
+    "status": "ΣΑΣ İ"
+   },
+   "status": "σας i̇",
+   "snippet": ""
+  }
+ },
+ {
+  "content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx end",
+  "meta": {
+   "tags": [],
+   "wordCount": 2,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ },
+ {
+  "content": "\n\n   lead   and\n\ntrail   \n",
+  "meta": {
+   "tags": [],
+   "wordCount": 3,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "lead and trail"
+  }
+ },
+ {
+  "content": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+  "meta": {
+   "tags": [],
+   "wordCount": 300,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+  }
+ },
+ {
+  "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀tail",
+  "meta": {
+   "tags": [],
+   "wordCount": 1,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+  }
+ },
+ {
+  "content": "a\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\n",
+  "meta": {
+   "tags": [],
+   "wordCount": 600,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a "
+  }
+ },
+ {
+  "content": "----\nnot: fm\n---\n",
+  "meta": {
+   "tags": [],
+   "wordCount": 4,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "---- not: fm ---"
+  }
+ },
+ {
+  "content": "---",
+  "meta": {
+   "tags": [],
+   "wordCount": 1,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "---"
+  }
+ },
+ {
+  "content": "---\nkey:value\nkey2 : no\n key3: no\nk-4_x:\t tabbed \n---\nb",
+  "meta": {
+   "tags": [],
+   "wordCount": 1,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {
+    "key": "value",
+    "k-4_x": "tabbed"
+   },
+   "status": null,
+   "snippet": "b"
+  }
+ },
+ {
+  "content": "---\na: x\r\rb\n---\n",
+  "meta": {
+   "tags": [],
+   "wordCount": 0,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {},
+   "status": null,
+   "snippet": ""
+  }
+ },
+ {
+  "content": "---\nl:\n  - a\r\r\n  - b\n\n  - c\nm: 1\n  - orphan\n---\n",
+  "meta": {
+   "tags": [],
+   "wordCount": 0,
+   "tasks": [],
+   "links": [],
+   "frontmatter": {
+    "l": "b, c",
+    "m": "1"
+   },
+   "status": null,
+   "snippet": ""
+  }
+ }
+]

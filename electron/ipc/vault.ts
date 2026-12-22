@@ -15,6 +15,8 @@ interface RustBridgeInterface {
   rustSearchVault?(vault: string, query: string, caseSensitive: boolean, maxResults: number): SearchMatch[] | Promise<SearchMatch[]>;
   rustBuildSearchIndex?(vault: string): number | Promise<number>;
   rustInvalidateSearchIndex?(): void;
+  rustListVaultFiles?(vault: string, allExtensions: boolean, showHiddenFolders: boolean, showHiddenFiles: boolean): Promise<string>;
+  rustScanVaultMeta?(vault: string): Promise<string>;
 }
 let RustBridge: RustBridgeInterface | null;
 try {
@@ -22,6 +24,11 @@ try {
   RustBridge = require("../grimoire_rust.node");
 } catch {
   RustBridge = null;
+}
+
+/** Swap the Rust module, or use the TypeScript code with null (for tests). */
+export function setRustBridgeForTests(bridge: unknown): void {
+  RustBridge = bridge as RustBridgeInterface | null;
 }
 
 /**
@@ -35,7 +42,7 @@ export function invalidateSearchIndex(): void {
 
 /**
  * Durably write a file: data is written to a dot-prefixed temp file (ignored by
- * chokidar), fsync'd to stable storage, then atomically renamed over the
+ * the file watcher), fsync'd to stable storage, then atomically renamed over the
  * destination, and the parent directory is fsync'd so the rename itself survives
  * a crash.
  */
@@ -249,13 +256,24 @@ export function registerVaultHandlers() {
     const allExt = args.detectAllExtensions ?? false;
     const hiddenDirs = args.showHiddenFolders ?? false;
     const hiddenFiles = args.showHiddenFiles ?? false;
+
+    // The code below is the fallback; src-rust/src/commands/vault_scan.rs is
+    // the same walk, several times faster. Edit both together.
+    if (RustBridge?.rustListVaultFiles) {
+      try {
+        return JSON.parse(await RustBridge.rustListVaultFiles(vaultRoot, allExt, hiddenDirs, hiddenFiles)) as VaultEntry[];
+      } catch (err) {
+        console.warn("Rust file listing failed, falling back to JS:", err);
+      }
+    }
+
     const entries: VaultEntry[] = [];
     const dirs: VaultEntry[] = [];
 
     const seen = new Set<string>();
     try { seen.add(fs.realpathSync(vaultRoot)); } catch { seen.add(vaultRoot); }
 
-    // Walk with same logic as Rust backend — async to avoid blocking IPC thread
+    // Async to avoid blocking IPC thread
     async function walk(dir: string, depth: number): Promise<void> {
       if (depth > 12 || entries.length >= MAX_VAULT_FILES) return;
       let dirEntries: fs.Dirent[];
@@ -757,6 +775,16 @@ export function registerVaultHandlers() {
   ipcMain.handle("scan_vault_meta", async (_event, args: { vault: string }) => {
     const vaultRoot = args.vault;
     assertAllowedVault(vaultRoot);
+
+    // Same split as list_vault_files: Rust first, the code below as fallback.
+    if (RustBridge?.rustScanVaultMeta) {
+      try {
+        return JSON.parse(await RustBridge.rustScanVaultMeta(vaultRoot)) as [string, NoteMeta][];
+      } catch (err) {
+        console.warn("Rust metadata scan failed, falling back to JS:", err);
+      }
+    }
+
     const files: Array<{ fullPath: string; relPath: string }> = [];
     const seen = new Set<string>();
     try { seen.add(await fsp.realpath(vaultRoot)); } catch { seen.add(vaultRoot); }

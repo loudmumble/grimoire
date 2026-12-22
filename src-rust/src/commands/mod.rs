@@ -1,5 +1,7 @@
 pub mod ai;
+pub mod note_meta;
 pub mod search_index;
+pub mod vault_scan;
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};

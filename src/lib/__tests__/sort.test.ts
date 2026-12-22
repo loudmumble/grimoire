@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sortNotes } from "../sort";
+import { compareNames, sortNotes } from "../sort";
 import type { Note } from "@/store";
 
 function makeNote(title: string, updatedAt: number, createdAt: number): Note {
@@ -69,5 +69,14 @@ describe("sortNotes", () => {
     ];
     const result = sortNotes(mixed, "name-asc");
     expect(result.map((n) => n.title)).toEqual(["Apple", "banana"]);
+  });
+
+  it("orders names exactly as localeCompare does", () => {
+    const names = ["b", "B", "a", "Á", "ä", "z", "Note 10", "Note 2", "_x", "-x", "1", "émile", "Émile", "ß", "ss", "日本", ""];
+    for (const a of names) {
+      for (const b of names) {
+        expect(Math.sign(compareNames(a, b))).toBe(Math.sign(a.localeCompare(b, undefined, { sensitivity: "base" })));
+      }
+    }
   });
 });

@@ -1071,9 +1071,10 @@ function App() {
     commitLiveEditorContent(state.activeTabId ?? state.activeNoteId);
     commitLiveEditorContent(state.splitNoteId);
     state.flushPendingContent();
+    const prevById = new Map(prevNotes.map((o) => [o.id, o]));
     const changed = freshNotes.filter((n) => {
       if (!state.loadedNoteIds.has(n.id)) return false;
-      const old = prevNotes.find((o) => o.id === n.id);
+      const old = prevById.get(n.id);
       return !!old && (old.updatedAt !== n.updatedAt || old.size !== n.size);
     });
     for (const n of changed) {
@@ -1133,7 +1134,7 @@ function App() {
     // on disk but were never opened — Tasks/Tags/Kanban read noteMeta (P1-1).
     const staleMeta = freshNotes.filter((n) => {
       if (state.loadedNoteIds.has(n.id) || !n.path.toLowerCase().endsWith(".md")) return false;
-      const old = prevNotes.find((o) => o.id === n.id);
+      const old = prevById.get(n.id);
       return !old || old.updatedAt !== n.updatedAt || old.size !== n.size;
     });
     if (staleMeta.length > 0) {
@@ -1162,7 +1163,7 @@ function App() {
     for (const id of state.unsavedNoteIds) {
       if (freshIds.has(id)) continue;                 // still on disk
       if (!state.loadedNoteIds.has(id)) continue;     // we don't truly have its content
-      const prev = prevNotes.find((o) => o.id === id);
+      const prev = prevById.get(id);
       if (!prev) continue;                            // wasn't present before — not a delete
       const local = state.getNoteContent(id);
       if (!local) continue;
