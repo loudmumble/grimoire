@@ -4,6 +4,7 @@ import hljs from "@/lib/hljs";
 // hljs colors are injected theme-aware via src/lib/hljsTheme.ts (App.tsx)
 import { enrichHljs } from "@/lib/enrichHighlight";
 import { sanitizeHtml } from "@/lib/sanitize";
+import { decodeLinkPath, isVaultFileLink, openVaultFileLink } from "@/lib/vaultLinks";
 import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { applyPostProcessors } from "@/lib/plugins";
@@ -119,7 +120,8 @@ function makeRenderer(vaultPath: string | null, htmlBlockIds?: Set<string>): Ins
 
   // Standard markdown images: ![alt](src) or ![alt](src "title")
   // Grimoire resolves bare filenames against the vault root — same as Obsidian.
-  renderer.image = ({ href, text }: Tokens.Image): string => {
+  renderer.image = ({ href: rawHref, text }: Tokens.Image): string => {
+    const href = rawHref && !isAbsoluteUrl(rawHref) ? decodeLinkPath(rawHref) : rawHref;
     const src = href && !isAbsoluteUrl(href) && vaultPath
       ? convertFileSrc(`${vaultPath}/${href}`)
       : (href ?? "");
@@ -916,6 +918,10 @@ export default function MarkdownPreview({ noteId, content, onWikilinkClick }: Ma
           e.preventDefault();
           e.stopPropagation();
           window.open(href, "_blank");
+        } else if (href && isVaultFileLink(href)) {
+          e.preventDefault();
+          e.stopPropagation();
+          void openVaultFileLink(href, noteId ?? "");
         }
       }
     },

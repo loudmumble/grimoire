@@ -116,7 +116,7 @@ const HtmlViewer = React.lazy(() => import("@/components/editor/HtmlViewer"));
 const FileRecoveryModal = React.lazy(() => import("@/components/ui/FileRecoveryModal"));
 const QuickCaptureModal = React.lazy(() => import("@/components/ui/QuickCaptureModal"));
 
-import { isCustomViewerFile, isHtmlFile } from "@/lib/fileTypes";
+import { isCustomViewerFile, isHtmlFile, isMarkdownFile } from "@/lib/fileTypes";
 import {
   enqueueHtmlWrite,
   writeHtmlWithConflictCheck,
@@ -1580,9 +1580,9 @@ function App() {
   }
 
   function openRandomNote() {
-    if (notes.length === 0) return;
-    const idx = Math.floor(Math.random() * notes.length);
-    const pick = notes[idx];
+    // Notes only: the list also holds attachments, drawings and other files.
+    const pool = notes.filter((n) => n.path.toLowerCase().endsWith(".md"));
+    const pick = pool[Math.floor(Math.random() * pool.length)];
     if (pick) navigateToNote(pick.id);
   }
 
@@ -1630,7 +1630,8 @@ function App() {
     const state = useStore.getState();
     const cm = targetNoteId
       ? getCmEditorViewForNote(targetNoteId)
-      : (state.editorMode === "source" || state.vimMode ? getActiveCmEditorView() : null);
+      : (state.editorMode === "source" || state.vimMode || !isMarkdownFile(state.activeTabId ?? state.activeNoteId ?? "")
+          ? getActiveCmEditorView() : null);
     if (cm) {
       if (targetNoteId && getCmEditorViewForNote(targetNoteId) !== cm) return false;
       const pos = cm.state.selection.main.from;
@@ -1913,6 +1914,8 @@ function App() {
 
         if (contentToSave === lastSavedContent.current.get(noteId)) {
           saveTimers.current.delete(noteId);
+          // Already on disk (Ctrl+S got there first), so not unsaved any more.
+          markSaved(noteId);
           return;
         }
 
@@ -2020,6 +2023,11 @@ function App() {
         if (pc) {
           e.preventDefault();
           try { pc.handler(); } catch (err) { console.error(`Plugin command ${pc.id} failed:`, err); }
+        } else if (combo === "Ctrl+Shift+G") {
+          // Normally a system-wide shortcut held by the main process, but it can't
+          // be registered on Wayland or when another app already owns it.
+          e.preventDefault();
+          setQuickCaptureOpen(true);
         }
         return;
       }
@@ -2716,6 +2724,7 @@ function App() {
           ) : !noteContentReady && (
             isCustomViewerFile(activeNote.path) ||
             editorMode === "source" ||
+            !isMarkdownFile(activeNote.path) ||
             (vimMode && editorMode !== "read" && !readOnlyNoteIds.includes(activeNote.id))
           ) ? (
             <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)", fontSize: 13 }}>
@@ -2756,7 +2765,7 @@ function App() {
                 >
                   <ArrowRight size={13} />
                 </button>
-                {!isCustomViewerFile(activeNote.path) && (
+                {isMarkdownFile(activeNote.path) && (
                   <button
                     type="button"
                     onClick={() => useStore.getState().setShowFrontmatter(!showFrontmatter)}
@@ -2774,7 +2783,7 @@ function App() {
                   </button>
                 )}
               </div>
-              {showFrontmatter && !isCustomViewerFile(activeNote.path) && (
+              {showFrontmatter && isMarkdownFile(activeNote.path) && (
                 <FrontmatterEditor
                   content={activeNoteContent}
                   onChange={handleContentChange}
@@ -2949,7 +2958,7 @@ function App() {
             {activeNote && (
               <>
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>
-                  {activeNote.wordCount} words
+                  {activeNoteContent.trim() ? activeNoteContent.trim().split(/\s+/).length : 0} words
                 </span>
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>
                   {activeNoteContent.length} chars

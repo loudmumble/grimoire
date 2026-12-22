@@ -36,11 +36,19 @@ async function git(vault: string, args: string[], safeConfig = true): Promise<st
   const safeFlags = safeConfig
     ? ["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.hooksPath=/dev/null"]
     : [];
-  const { stdout } = await execFileAsync("git", ["-C", vault, ...safeFlags, ...args], {
-    maxBuffer: 10 * 1024 * 1024,
-    timeout: 30000,
-  });
-  return stdout;
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", vault, ...safeFlags, ...args], {
+      maxBuffer: 10 * 1024 * 1024,
+      timeout: 30000,
+    });
+    return stdout;
+  } catch (err) {
+    // execFile's message is just the command line. Git's own words (missing
+    // user.name, nothing to commit, …) are what the user can act on.
+    const { stderr, stdout } = err as { stderr?: string; stdout?: string };
+    const reason = stderr?.trim() || stdout?.trim();
+    throw reason ? new Error(reason) : err;
+  }
 }
 
 export function registerGitHandlers() {

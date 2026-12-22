@@ -25,6 +25,35 @@ export function isCustomViewerFile(filePath: string): boolean {
   );
 }
 
+/** Text-editable extensions that Grimoire can open natively in the editor. */
+const EDITABLE_EXTENSIONS = new Set([
+  "md", "txt", "markdown", "mdown", "mkdn", "mdwn", "org", "rst",
+  "adoc", "asciidoc", "tex", "wiki", "mediawiki", "textile",
+  "html", "htm", "xml", "json", "yaml", "yml", "toml", "ini", "cfg",
+  "csv", "tsv", "log", "sh", "bash", "zsh", "fish", "py", "rb", "rs",
+  "js", "ts", "jsx", "tsx", "css", "scss", "less", "go", "c", "cpp",
+  "h", "hpp", "java", "kt", "swift", "r", "lua", "pl", "pm",
+  "sql", "graphql", "proto", "excalidraw",
+]);
+
+const MARKDOWN_EXTS = new Set(["md", "markdown", "mdown", "mkdn", "mdwn"]);
+
+/**
+ * True for notes. Every other text file (code, JSON, CSV, plain text) must be
+ * edited as raw text: read as Markdown and written back, it loses its
+ * indentation and gains escapes.
+ */
+export function isMarkdownFile(path: string): boolean {
+  return MARKDOWN_EXTS.has(path.split(".").pop()?.toLowerCase() ?? "");
+}
+
+/** True if Grimoire has an editor or viewer for this file; anything else goes to the default app. */
+export function opensInGrimoire(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  const basename = path.split("/").pop()?.toLowerCase() ?? "";
+  return EDITABLE_EXTENSIONS.has(ext) || isCustomViewerFile(path) || basename === "makefile" || basename === "dockerfile" || !basename.includes(".");
+}
+
 /**
  * Computes the destination vault path when renaming a note/file to `newTitle`,
  * preserving its original file extension (e.g. `.excalidraw`, `.canvas`, `.pdf`,

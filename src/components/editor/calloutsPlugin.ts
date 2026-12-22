@@ -1,5 +1,5 @@
 import { $prose } from "@milkdown/utils";
-import { Plugin, PluginKey } from "@milkdown/prose/state";
+import { Plugin, PluginKey, TextSelection, type EditorState } from "@milkdown/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/prose/view";
 import type { Node } from "@milkdown/prose/model";
 
@@ -23,6 +23,29 @@ const CALLOUT_TYPES: Record<string, { color: string; emoji: string }> = {
 import { updateDecorationsIncrementally } from "./incrementalDecorations";
 
 const CALLOUT_RE = /^\[!(\w+)\][ \t]*(.*)/;
+
+/** Length of the "[!type] title" line at the start of a callout's first paragraph. */
+function headerLength(paragraph: Node): number {
+  let length = 0;
+  let done = false;
+  paragraph.forEach((child, offset) => {
+    if (done) return;
+    const nl = child.isText ? (child.text ?? "").indexOf("\n") : child.type.name === "hardbreak" ? 0 : -1;
+    done = nl >= 0;
+    length = done ? offset + nl : offset + child.nodeSize;
+  });
+  return length;
+}
+
+/** While the caret is on a callout's header line, show that line raw so it can be typed and edited. */
+function revealActiveHeader(state: EditorState, decos: DecorationSet): DecorationSet {
+  const { $from, $to } = state.selection;
+  if ($from.depth < 2 || !$from.sameParent($to) || $from.index(-1) !== 0) return decos;
+  if ($from.node(-1).type.name !== "blockquote" || $from.parentOffset > headerLength($from.parent)) return decos;
+  const at = $from.before();
+  const hidden = decos.find(at, at + $from.parent.nodeSize, (spec) => Boolean(spec.calloutHeader));
+  return hidden.length ? decos.remove(hidden) : decos;
+}
 
 function collectCallouts(doc: Node, from: number, to: number, decorations: Decoration[]): void {
   doc.nodesBetween(from, to, (node, pos) => {
@@ -50,27 +73,47 @@ function collectCallouts(doc: Node, from: number, to: number, decorations: Decor
     );
 
     const firstChildPos = pos + 1;
+    const headerEnd = firstChildPos + 1 + headerLength(firstChild);
 
     // Insert title bar widget before the header paragraph
     decorations.push(
       Decoration.widget(
         firstChildPos,
-        () => {
+        (view, getPos) => {
           const bar = document.createElement("div");
           bar.className = "grimoire-callout-title";
           bar.style.color = callout.color;
           bar.textContent = `${callout.emoji} ${title}`;
+          bar.title = "Click to edit the callout type and title";
+          // Clicking the title puts the caret on the raw "[!type] title" line,
+          // which shows it (see decorations below).
+          bar.addEventListener("mousedown", (e) => {
+            if (e.button !== 0) return;
+            const at = getPos();
+            const header = at === undefined ? null : view.state.doc.nodeAt(at);
+            if (at === undefined || !header) return;
+            e.preventDefault();
+            const end = at + 1 + headerLength(header);
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, end)));
+            view.focus();
+          });
           return bar;
         },
-        { side: -1 }
+        { side: -1, calloutHeader: true, stopEvent: () => true }
       )
     );
 
-    // Hide the raw "[!TYPE] ..." paragraph
+    // Hide the raw "[!TYPE] ..." line. In the usual "> [!note] Title\n> body"
+    // form the body is in the SAME paragraph, so hide only up to the line break;
+    // hiding the paragraph made the whole body disappear.
     decorations.push(
-      Decoration.node(firstChildPos, firstChildPos + firstChild.nodeSize, {
-        class: "grimoire-callout-header-hidden",
-      })
+      headerEnd >= firstChildPos + 1 + firstChild.content.size
+        ? Decoration.node(firstChildPos, firstChildPos + firstChild.nodeSize, {
+            class: "grimoire-callout-header-hidden",
+          }, { calloutHeader: true })
+        : Decoration.inline(firstChildPos + 1, headerEnd + 1, {
+            class: "grimoire-callout-header-hidden",
+          }, { calloutHeader: true })
     );
   });
 }
@@ -106,7 +149,8 @@ export function makeCalloutsPlugin(enabledRef: { current: boolean }) {
         },
         props: {
           decorations(state) {
-            return calloutsStateKey.getState(state)?.decos ?? DecorationSet.empty;
+            const decos = calloutsStateKey.getState(state)?.decos;
+            return decos ? revealActiveHeader(state, decos) : DecorationSet.empty;
           },
         },
       })

@@ -316,7 +316,9 @@ export function registerSystemHandlers(getMainWindow: () => BrowserWindow | null
     if (BLOCKED_OPEN_EXTS.has(ext)) {
       throw new Error(`Refusing to execute file type: ${ext}`);
     }
-    await shell.openPath(target);
+    if (!fs.existsSync(target)) throw new Error(`File not found: ${target}`);
+    const failure = await shell.openPath(target);
+    if (failure) throw new Error(failure);
   });
 
   // Per-vault file watcher management so multiple windows on different vaults

@@ -113,8 +113,9 @@ describe("cleanContent — empty paragraph round-trip", () => {
     expect(cleanContent("a\n\n<br />\n\n<br />\n\nb\n")).toBe("a\n\n\n\nb\n");
   });
 
-  it("still converts inline <br> inside a paragraph to a newline", () => {
-    expect(cleanContent("foo<br />bar\n")).toBe("foo\nbar\n");
+  it("keeps an inline <br> the user wrote inside a paragraph", () => {
+    // The editor writes its own line breaks as newlines, never as <br />.
+    expect(cleanContent("foo<br />bar\n")).toBe("foo<br />bar\n");
   });
 
   it("drops a trailing solo <br /> at doc end (trailing collapse)", () => {

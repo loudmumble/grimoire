@@ -47,7 +47,8 @@ Copy path · Open version history, Open source control, Open linked view
 in navigation, Open in default app, Show in system explorer · Delete file.
 
 **Editor (Edit, Source and Vim modes):** spelling suggestions · link items ·
-AI Agent · Table (inside a table) · Add link, Add external link, Add embed ·
+AI Agent · Table (inside a table) · Change code language (inside a code block,
+Edit mode) · Add link, Add external link, Add embed ·
 Format, Paragraph, Insert · Cut, Copy, Paste, Paste as plain text · Select all ·
 File (the note menu, which holds Export to PDF).
 

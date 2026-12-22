@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { AIRoleConfig, ModelTuningOptions, ProviderType } from "@/lib/aiClient";
+import { invoke } from "@/lib/bridge";
+import { opensInGrimoire } from "@/lib/fileTypes";
 import { loadGlobalConfig, saveGlobalConfig } from "@/lib/globalConfig";
 import { createFileStorage } from "@/lib/fileStorage";
 import { extractNoteMeta, type NoteMeta } from "@/lib/noteMeta";
@@ -1183,6 +1185,14 @@ export const useStore = create<GrimoireState>()(
         get().loadNoteContent(noteId);
       },
       openNoteRespectingSetting: (noteId, line) => {
+        // Links, search and the dashboard reach here too. A zip or a sound file
+        // opened in the Markdown editor would be damaged by the first save.
+        const { vaultPath, notes } = get();
+        const path = notes.find((n) => n.id === noteId)?.path;
+        if (vaultPath && path && !opensInGrimoire(path)) {
+          void invoke("open_in_default_app", { path: `${vaultPath}/${path}` }).catch(console.error);
+          return;
+        }
         if (get().openNotesInNewTab) {
           get().openTab(noteId);
           if (line != null) set({ pendingScrollLine: line, pendingScrollNoteId: noteId });

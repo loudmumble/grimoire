@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import fs from "fs";
 import path from "path";
 import type { Plugin } from "vite";
 
@@ -38,9 +39,30 @@ function cspPlugin(): Plugin {
   };
 }
 
+// Ship Excalidraw's fonts, translations and vendor chunk with the app, so that
+// drawings work offline; src/lib/loadExcalidraw.ts points the library at them.
+function excalidrawAssetsPlugin(): Plugin {
+  const dir = path.resolve(__dirname, "node_modules/@excalidraw/excalidraw/dist/excalidraw-assets");
+  return {
+    name: "grimoire-excalidraw-assets",
+    apply: "build",
+    generateBundle() {
+      for (const rel of fs.readdirSync(dir, { recursive: true }).map(String)) {
+        const file = path.join(dir, rel);
+        if (!fs.statSync(file).isFile()) continue;
+        this.emitFile({
+          type: "asset",
+          fileName: `excalidraw-assets/${rel.split(path.sep).join("/")}`,
+          source: fs.readFileSync(file),
+        });
+      }
+    },
+  };
+}
+
 export default defineConfig(() => ({
   base: "./",
-  plugins: [react(), cspPlugin()],
+  plugins: [react(), cspPlugin(), excalidrawAssetsPlugin()],
   resolve: {
     alias: { "@": path.resolve(__dirname, "./src") },
   },

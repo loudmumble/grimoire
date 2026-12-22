@@ -157,7 +157,7 @@ const S: Record<string, React.CSSProperties> = {
     height: 32,
     borderRadius: 6,
     cursor: "pointer",
-    color: "var(--muted)",
+    color: "var(--subtext0, var(--muted))",
     background: "transparent",
     border: "none",
     transition: "background 0.15s, color 0.15s",

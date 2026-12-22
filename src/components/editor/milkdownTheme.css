@@ -659,17 +659,24 @@
 .grimoire-custom-codeblock-lang {
   background: transparent;
   border: none;
+  border-radius: 4px;
+  padding: 1px 4px;
   outline: none;
   color: var(--mauve);
   font-family: inherit;
   font-size: inherit;
-  margin-left: 2px;
   cursor: text;
   /* width is driven by the `size` attribute so it stays as wide as the content */
 }
 
+.grimoire-custom-codeblock-lang:hover,
+.grimoire-custom-codeblock-lang:focus {
+  background: color-mix(in srgb, var(--mauve) 14%, transparent);
+}
+
 .grimoire-custom-codeblock-lang::placeholder {
-  color: var(--overlay);
+  color: var(--subtext);
+  opacity: 0.75;
 }
 
 .grimoire-codeblock-copy {

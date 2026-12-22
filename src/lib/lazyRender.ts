@@ -62,6 +62,9 @@ function cssVar(name: string, fallback: string): string {
 function mermaidThemeConfig(appTheme: string) {
   const light = isLightTheme(appTheme);
   return {
+    // Labels as SVG text. HTML labels live in <foreignObject>, which the
+    // sanitizer strips, leaving every box in the diagram empty.
+    htmlLabels: false,
     theme: light ? ("default" as const) : ("dark" as const),
     themeVariables: {
       primaryColor: cssVar("--mauve", light ? "#8839ef" : "#cba6f7"),

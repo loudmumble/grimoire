@@ -4,6 +4,7 @@ import { Decoration, DecorationSet } from "@milkdown/prose/view";
 import type { Node } from "@milkdown/prose/model";
 import { convertFileSrc } from "@/lib/bridge";
 import { useStore } from "@/store";
+import { decodeLinkPath } from "@/lib/vaultLinks";
 
 // Matches ![[filename.ext]] or ![[filename.ext|alt/width]] — media embeds
 const IMAGE_EXTS = "png|jpe?g|gif|svg|webp|bmp|ico|avif|tiff?";
@@ -301,7 +302,8 @@ function buildDecorations(doc: Node, refs: MediaPluginRefs): DecorationSet {
     // Milkdown/commonmark maps standard markdown images to image nodes.
     // Their src is the raw path from the markdown — rewrite relative ones.
     if (node.type.name === "image") {
-      const rawSrc: string = (node.attrs as Record<string, string>).src ?? "";
+      const attrSrc: string = (node.attrs as Record<string, string>).src ?? "";
+      const rawSrc = isAbsoluteUrl(attrSrc) ? attrSrc : decodeLinkPath(attrSrc);
       if (rawSrc && !isAbsoluteUrl(rawSrc)) {
         const resolved = convertFileSrc(`${vaultPath}/${rawSrc}`);
         // Use a node decoration to swap the rendered src attribute

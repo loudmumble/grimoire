@@ -26,10 +26,25 @@ export function isVaultAssetSrc(src: string): boolean {
   return false;
 }
 
+const MEDIA_TAGS = new Set(["IMG", "VIDEO", "AUDIO", "SOURCE", "IFRAME"]);
+
+/** A picture, video, sound or PDF served by the app's own asset scheme. */
+export function isAssetSchemeSrc(src: string): boolean {
+  return src.startsWith("grimoire-asset://") && !src.split(/[?#]/)[0].split(/[\\/]/).includes("..");
+}
+
 let hookInstalled = false;
 function installHooks(): void {
   if (hookInstalled) return;
   hookInstalled = true;
+  // DOMPurify drops URL schemes it doesn't know, which removed the src of every
+  // vault picture, video and PDF in Reading mode. Which files the scheme may
+  // serve is decided in the main process.
+  DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
+    if (data.attrName === "src" && MEDIA_TAGS.has(node.nodeName) && isAssetSchemeSrc(data.attrValue)) {
+      data.forceKeepAttr = true;
+    }
+  });
   DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     if (node.nodeName === "IFRAME") {
       const el = node as Element;
@@ -37,7 +52,10 @@ function installHooks(): void {
       if (!isVaultAssetSrc(src)) {
         node.parentNode?.removeChild(node);
       } else {
-        el.setAttribute("sandbox", "");
+        // Chromium refuses to show a PDF in a sandboxed frame, so desktop embeds
+        // were blank. The asset scheme only gets here with a .pdf in the vault.
+        if (isAssetSchemeSrc(src)) el.removeAttribute("sandbox");
+        else el.setAttribute("sandbox", "");
       }
     }
   });

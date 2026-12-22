@@ -67,12 +67,25 @@ function visitMathBlock(ast: MdastNode) {
 
 export const remarkMathBlockPlugin = $remark("remarkMathBlock", () => () => visitMathBlock);
 
-/** Serialize latex code blocks back to $$ … $$ (remark-math `math` nodes). */
+/**
+ * Serialize latex code blocks back to $$ … $$ (remark-math `math` nodes), and
+ * keep everything after the language on a fence's opening line
+ * (```js {1,3} title="x"), which the stock schema drops on save.
+ */
 export const blockLatexSchema = codeBlockSchema.extendSchema((prev) => {
   return (ctx) => {
     const baseSchema = prev(ctx);
     return {
       ...baseSchema,
+      attrs: { ...baseSchema.attrs, meta: { default: null } },
+      parseMarkdown: {
+        match: baseSchema.parseMarkdown.match,
+        runner: (state, node, type) => {
+          state.openNode(type, { language: (node.lang as string | null) ?? "", meta: (node.meta as string | null) ?? null });
+          if (node.value) state.addText(node.value as string);
+          state.closeNode();
+        },
+      },
       toMarkdown: {
         match: baseSchema.toMarkdown.match,
         runner: (state, node) => {
@@ -80,7 +93,10 @@ export const blockLatexSchema = codeBlockSchema.extendSchema((prev) => {
           if (language.toLowerCase() === "latex") {
             state.addNode("math", undefined, node.content.firstChild?.text || "");
           } else {
-            return baseSchema.toMarkdown.runner(state, node);
+            state.addNode("code", undefined, node.content.firstChild?.text || "", {
+              lang: language,
+              meta: language ? node.attrs.meta : null,
+            });
           }
         },
       },
@@ -219,7 +235,19 @@ export const mathEditPlugin = $prose(
     })
 );
 
+/**
+ * ```lang then space/Enter starts a code block. The stock rule only accepts
+ * lowercase letters, so ```c++, ```C#, ```python3 and ```objective-c did
+ * nothing. GrimoireEditor filters the stock rule out.
+ */
+export const codeFenceInputRule = $inputRule((ctx) =>
+  textblockTypeInputRule(/^```([^\s`]*)[\s\n]$/, codeBlockSchema.type(ctx), (match) => ({
+    language: match[1] ?? "",
+  }))
+);
+
 export const latexPlugins = [
+  codeFenceInputRule,
   remarkMathPlugin,
   remarkMathCurrencyFixPlugin,
   remarkMathBlockPlugin,

@@ -25,7 +25,8 @@ export default function QuickCaptureModal({ open, onClose, onCaptured }: QuickCa
   useEffect(() => {
     if (open) {
       setError(null);
-      setTimeout(() => inputRef.current?.focus(), 20);
+      // Right away: with a delay the first typed letters went to the note behind.
+      inputRef.current?.focus();
     }
   }, [open]);
 
