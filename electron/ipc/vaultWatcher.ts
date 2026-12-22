@@ -73,7 +73,8 @@ export function watchVault(root: string, { ignored, onEvent }: Options): VaultWa
     watches.delete(target);
     try {
       const isDir = dirs.has(target);
-      const w = fs.watch(target, { recursive }, (_type, name) => {
+      // A linked file: Windows would watch the link itself, not what it points to.
+      const w = fs.watch(isDir ? target : fs.realpathSync(target), { recursive }, (_type, name) => {
         // Without a name (events were dropped), look at the whole folder again.
         touch(isDir && name ? path.join(target, name.toString()) : target);
       });

@@ -271,7 +271,9 @@ export function registerVaultHandlers() {
     const dirs: VaultEntry[] = [];
 
     const seen = new Set<string>();
-    try { seen.add(fs.realpathSync(vaultRoot)); } catch { seen.add(vaultRoot); }
+    // The same realpath as for links below: on Windows realpathSync keeps short
+    // names (RUNNER~1), so a link back to the vault would not be recognised.
+    try { seen.add(await fsp.realpath(vaultRoot)); } catch { seen.add(vaultRoot); }
 
     // Async to avoid blocking IPC thread
     async function walk(dir: string, depth: number): Promise<void> {
