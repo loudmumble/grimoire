@@ -37,7 +37,7 @@ function linkAtCoords(view: EditorView | null, x: number, y: number): LinkAtPoin
   return linkAtOffset(line.text, pos - line.from);
 }
 
-function wrapCmSelection(view: EditorView, open: string, close = open): void {
+export function wrapCmSelection(view: EditorView, open: string, close = open): void {
   const { from, to } = view.state.selection.main;
   const sel = view.state.sliceDoc(from, to);
   if (sel.startsWith(open) && sel.endsWith(close) && sel.length >= open.length + close.length) {
@@ -124,6 +124,25 @@ function insertCmText(view: EditorView, text: string): void {
   view.dispatch({
     changes: { from, to, insert: text },
     selection: EditorSelection.cursor(from + text.length),
+  });
+  view.focus();
+}
+
+/** Insert [^n] after the selection and its definition at the end of the note. */
+function insertCmFootnote(view: EditorView): void {
+  const text = view.state.doc.toString();
+  let n = 1;
+  while (text.includes(`[^${n}]`)) n++;
+  const at = view.state.selection.main.to;
+  const end = text.trimEnd().length;
+  const ref = `[^${n}]`;
+  const def = `\n\n[^${n}]: `;
+  view.dispatch({
+    changes: at >= end
+      ? { from: at, to: text.length, insert: `${ref}${def}` }
+      : [{ from: at, insert: ref }, { from: end, to: text.length, insert: def }],
+    selection: EditorSelection.cursor(Math.max(at, end) + ref.length + def.length),
+    scrollIntoView: true,
   });
   view.focus();
 }
@@ -368,7 +387,7 @@ function CodeMirrorContextMenuOverlay({
     {
       label: "Insert",
       submenu: [
-        { label: "Footnote", icon: <Bookmark size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "[^1]\n\n[^1]: "); } },
+        { label: "Footnote", icon: <Bookmark size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmFootnote(viewRef.current); } },
         { label: "Template…", icon: <FilePlus2 size={ICON_SIZE} />, onClick: () => window.dispatchEvent(new CustomEvent("grimoire:insert-template", { detail: { noteId: resolvedNoteId } })) },
         { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n| Column 1 | Column 2 |\n| --- | --- |\n| | |\n"); } },
         { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: () => { if (viewRef.current) insertCmText(viewRef.current, "\n> [!info] Note\n> \n"); } },

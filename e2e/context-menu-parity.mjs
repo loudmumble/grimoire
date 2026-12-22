@@ -108,7 +108,7 @@ await modeBtn("Edit").click();
 await page.waitForTimeout(800);
 await page.locator(".milkdown .grimoire-prose p").nth(1).click({ button: "right", position: { x: 2, y: 5 } });
 let labels = await menuLabels();
-expectAll(labels, ["Add link", "Add external link", "Format", "Paragraph", "Insert", "Cut", "Copy", "Paste", "Paste as plain text", "Select all", "Export to PDF...", "File"], "edit mode: editor items + Export to PDF + File");
+expectAll(labels, ["Add link", "Add external link", "Format", "Paragraph", "Insert", "Cut", "Copy", "Paste", "Paste as plain text", "Select all", "File"], "edit mode: editor items + File");
 await closeMenu();
 await page.locator(".milkdown .grimoire-wikilink").first().click({ button: "right" });
 ids = await menuIds();
@@ -120,7 +120,7 @@ await modeBtn("Source").click();
 await page.waitForTimeout(800);
 await page.locator(".cm-content .cm-line").last().click({ button: "right" });
 labels = await menuLabels();
-expectAll(labels, ["Add link", "Format", "Paragraph", "Insert", "Cut", "Copy", "Paste", "Select all", "Export to PDF...", "File"], "source mode: editor items + Export to PDF + File");
+expectAll(labels, ["Add link", "Format", "Paragraph", "Insert", "Cut", "Copy", "Paste", "Select all", "File"], "source mode: editor items + File");
 await closeMenu();
 const linkLine = page.locator(".cm-content .cm-line", { hasText: "[[beta]]" }).first();
 // Right-click the middle of the word "beta" inside [[beta]].
@@ -147,7 +147,7 @@ await page.evaluate(() => window.__grimoireStore.getState().setVimMode(true));
 await page.waitForTimeout(1000);
 await page.locator(".cm-content .cm-line").last().click({ button: "right" });
 labels = await menuLabels();
-expectAll(labels, ["Add link", "Format", "Paragraph", "Insert", "Cut", "Copy", "Paste", "Select all", "Export to PDF...", "File"], "vim mode: editor items + Export to PDF + File");
+expectAll(labels, ["Add link", "Format", "Paragraph", "Insert", "Cut", "Copy", "Paste", "Select all", "File"], "vim mode: editor items + File");
 await closeMenu();
 // NEGATIVE: the Vim editor has its own / search, so File has no Find.
 await page.locator(".cm-content .cm-line").last().click({ button: "right" });
@@ -196,8 +196,9 @@ await modeBtn("Reading").click();
 await page.waitForTimeout(800);
 await page.locator(".grimoire-reader-mode p").first().click({ button: "right" });
 labels = await menuLabels();
-expectAll(labels, ["Copy", "Select all", "Export to PDF...", "File"], "reading mode: copy + Export to PDF + File");
-expectNone(labels, ["Cut", "Paste", "Paste as plain text", "Format", "Paragraph", "Insert", "Add link"], "reading mode: NO editing items");
+expectAll(labels, ["Copy", "Select all", "File"], "reading mode: copy + File");
+// Export to PDF lives in the File submenu only; a second one was removed on request.
+expectNone(labels, ["Export to PDF...", "Cut", "Paste", "Paste as plain text", "Format", "Paragraph", "Insert", "Add link"], "reading mode: NO editing items");
 await openSubmenu("reading.file");
 ids = await menuIds();
 expectAll(ids, ["file.rename", "file.move", "file.export-pdf", "file.delete"], "reading mode: File submenu has the note menu");
@@ -205,7 +206,8 @@ await closeMenu();
 
 // Export to PDF from the Reading menu opens the export dialog.
 await page.locator(".grimoire-reader-mode p").first().click({ button: "right" });
-await page.locator('.ctx-menu [data-menu-id="reading.export-pdf"]').click();
+await openSubmenu("reading.file");
+await page.locator('.ctx-menu [data-menu-id="file.export-pdf"]').click();
 await page.waitForTimeout(500);
 check(await page.getByText("Export to PDF", { exact: true }).count() > 0, "Export to PDF opens the export dialog");
 await page.keyboard.press("Escape");
@@ -249,7 +251,7 @@ await page.evaluate(() => document.documentElement.setAttribute("data-platform",
 await page.locator(".grimoire-reader-mode p").first().click({ button: "right" });
 await page.waitForTimeout(300);
 const sheetIds = await page.evaluate(() => [...document.querySelectorAll('[role="menu"] [data-menu-id]')].map((e) => e.getAttribute("data-menu-id")));
-expectAll(sheetIds, ["reading.export-pdf", "reading.file"], "mobile sheet: Reading menu has Export to PDF and File");
+expectAll(sheetIds, ["reading.file"], "mobile sheet: Reading menu has File");
 // data-platform="mobile" is also what the menu builders treat as Android, so
 // desktop-only items must be gone. Expand File and Copy path to see them all.
 await page.locator('[role="menu"] [data-menu-id="reading.file"]').click();
@@ -257,7 +259,7 @@ await page.waitForTimeout(150);
 await page.locator('[role="menu"] [data-menu-id="file.copy-path"]').click();
 await page.waitForTimeout(150);
 const expandedIds = await page.evaluate(() => [...document.querySelectorAll('[role="menu"] [data-menu-id]')].map((e) => e.getAttribute("data-menu-id")));
-expectAll(expandedIds, ["file.rename", "file.copy-url", "file.copy-vault-path", "file.open-default-app"], "mobile sheet: File submenu expands with shared items");
+expectAll(expandedIds, ["file.rename", "file.copy-url", "file.copy-vault-path", "file.open-default-app", "file.export-pdf"], "mobile sheet: File submenu expands with shared items");
 expectNone(expandedIds, ["open.window", "file.show-in-explorer", "file.copy-abs-path", "link.open-window"], "mobile sheet: desktop-only items are hidden");
 const pad = await page.evaluate(() => getComputedStyle(document.querySelector(".grimoire-reading-view")).paddingLeft);
 check(pad === "16px", "mobile: Reading view uses the mobile editor padding", pad);

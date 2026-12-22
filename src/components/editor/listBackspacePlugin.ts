@@ -29,6 +29,10 @@ export const listBackspacePlugin = $prose(
           for (let d = $from.depth; d >= 0; d--) {
             const node = $from.node(d);
             if (node.type.spec.group === "list_item" || node.type.name === "list_item") {
+              // Only at the start of the item itself. In a later paragraph of
+              // the item, Backspace joins it to the one above; lifting here
+              // pulled the whole item out of the list.
+              if ($from.pos !== $from.start(d) + ($from.depth - d)) return false;
               return liftListItem(node.type)(state, dispatch);
             }
           }

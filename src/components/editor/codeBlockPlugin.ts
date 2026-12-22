@@ -9,6 +9,7 @@ import { getMermaid, getKatex } from "@/lib/lazyRender";
 import { sanitizeHtml } from "@/lib/sanitize";
 import { isHtmlFenceLanguage, createSandboxedHtmlIframe, type SandboxedIframeHandle } from "@/lib/htmlSandbox";
 import { useStore } from "@/store";
+import { CODE_LANG_CLASS, dissolveEmptyCodeBlock } from "./codeBlockKeys";
 
 const CODE_BLOCK_KEY = new PluginKey<DecorationSet>("grimoire-codeblock");
 
@@ -168,7 +169,6 @@ export const editableCodeBlockPlugin = $prose(() =>
           const header = document.createElement("div");
           header.className = "grimoire-custom-codeblock-header";
           header.contentEditable = "false";
-          header.style.pointerEvents = "none";
 
           const backticksStart = document.createElement("span");
           backticksStart.textContent = "```";
@@ -177,35 +177,73 @@ export const editableCodeBlockPlugin = $prose(() =>
           let savedLang = node.attrs.language || "";
           const langInput = document.createElement("input");
           langInput.type = "text";
-          langInput.className = "grimoire-custom-codeblock-lang";
+          langInput.className = CODE_LANG_CLASS;
           langInput.value = savedLang;
           langInput.placeholder = "language";
+          langInput.title = "Change language";
+          langInput.setAttribute("aria-label", "Code block language");
+          langInput.setAttribute("autocapitalize", "off");
           langInput.setAttribute("autocomplete", "off");
           langInput.setAttribute("spellcheck", "false");
-          langInput.style.pointerEvents = "auto";
 
           function syncInputSize() {
-            langInput.size = Math.max(4, langInput.value.length + 1);
+            langInput.size = Math.max(4, (langInput.value || langInput.placeholder).length + 1);
           }
           syncInputSize();
 
-          // Stop ProseMirror from seeing keystrokes typed in the language field.
-          langInput.addEventListener("mousedown", (e) => e.stopPropagation());
-          langInput.addEventListener("keydown", (e) => {
-            e.stopPropagation();
-            if (e.key === "Enter") { e.preventDefault(); langInput.blur(); }
-            if (e.key === "Escape") { langInput.value = savedLang; syncInputSize(); view.focus(); }
-          });
-          langInput.addEventListener("input", syncInputSize);
-          langInput.addEventListener("blur", () => {
-            const newLang = langInput.value.trim();
-            langInput.value = newLang; // normalise whitespace
+          // Keystrokes here are kept from ProseMirror by stopEvent below, not
+          // by stopPropagation, so app shortcuts such as Ctrl+S still work.
+          const commitLang = () => {
+            // Only the first word names the language; a backtick would end the fence line.
+            const newLang = (langInput.value.trim().split(/\s+/)[0] ?? "").replace(/`/g, "");
+            if (langInput.value !== newLang) langInput.value = newLang;
             syncInputSize();
             if (newLang === savedLang) return;
-            savedLang = newLang;
             const pos = getPos();
             if (pos === undefined) return;
+            savedLang = newLang;
             view.dispatch(view.state.tr.setNodeMarkup(pos, null, { ...currentNode.attrs, language: newLang }));
+          };
+          const caretToCode = () => {
+            const pos = getPos();
+            if (pos === undefined) return;
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos + 1)));
+            view.focus();
+          };
+          langInput.addEventListener("keydown", (e) => {
+            // 229: some browsers end the composition before the Enter that confirms it.
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.ctrlKey || e.metaKey) {
+              // Saving takes the language as typed; copy, select all and so on
+              // leave it a draft that Escape can still cancel.
+              if (e.key.toLowerCase() === "s") commitLang();
+              return;
+            }
+            if (e.key === "Enter" || e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) {
+              e.preventDefault();
+              commitLang();
+              caretToCode();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              langInput.value = savedLang;
+              syncInputSize();
+              caretToCode();
+            } else if (e.key === "Backspace" && langInput.value === "") {
+              // Nothing left to delete on the fence line: an empty block goes
+              // away, a block with code in it is left alone.
+              e.preventDefault();
+              const pos = getPos();
+              if (pos !== undefined) dissolveEmptyCodeBlock(view, pos);
+            }
+          });
+          langInput.addEventListener("input", syncInputSize);
+          langInput.addEventListener("blur", commitLang);
+          // The ``` and the empty part of the header are part of the fence line too.
+          header.addEventListener("mousedown", (e) => {
+            if (e.button !== 0 || (e.target !== header && e.target !== backticksStart)) return;
+            e.preventDefault();
+            langInput.focus();
           });
 
           const COPY_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
@@ -215,7 +253,6 @@ export const editableCodeBlockPlugin = $prose(() =>
           const htmlToggleBtn = document.createElement("button");
           htmlToggleBtn.type = "button";
           htmlToggleBtn.className = "grimoire-codeblock-copy";
-          htmlToggleBtn.style.pointerEvents = "auto";
           htmlToggleBtn.style.fontSize = "11px";
           htmlToggleBtn.style.padding = "1px 6px";
           htmlToggleBtn.style.marginLeft = "auto";
@@ -223,7 +260,6 @@ export const editableCodeBlockPlugin = $prose(() =>
           htmlToggleBtn.style.display = "none";
           htmlToggleBtn.title = "Toggle sandboxed HTML preview";
           htmlToggleBtn.textContent = "Hide preview";
-          htmlToggleBtn.addEventListener("mousedown", (e) => e.stopPropagation());
           htmlToggleBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             htmlPreviewEnabled = !htmlPreviewEnabled;
@@ -234,7 +270,6 @@ export const editableCodeBlockPlugin = $prose(() =>
           const copyBtn = document.createElement("button");
           copyBtn.className = "grimoire-codeblock-copy";
           copyBtn.title = "Copy code";
-          copyBtn.style.pointerEvents = "auto";
           copyBtn.innerHTML = COPY_ICON;
           copyBtn.addEventListener("click", async (e) => {
             e.stopPropagation();
@@ -374,6 +409,9 @@ export const editableCodeBlockPlugin = $prose(() =>
 
           return {
             dom, contentDOM,
+            // Header controls are ordinary inputs/buttons: ProseMirror must not
+            // handle their typing, clicks, clipboard or drag events.
+            stopEvent: (event) => header.contains(event.target as Node | null),
             // We mutate our own DOM outside contentDOM (async mermaid/KaTeX/HTML
             // preview, "Copied!" label). Without this, ProseMirror's
             // MutationObserver treats those as foreign edits and recreates the
@@ -387,9 +425,12 @@ export const editableCodeBlockPlugin = $prose(() =>
             update: (updatedNode) => {
               if (updatedNode.type.name !== "code_block") return false;
               currentNode = updatedNode;
-              if (document.activeElement !== langInput) {
-                langInput.value = updatedNode.attrs.language || "";
-                savedLang = updatedNode.attrs.language || "";
+              const lang = updatedNode.attrs.language || "";
+              // While the field is being typed in, only an outside change to the
+              // language (undo, another note in this view) replaces its text.
+              if (lang !== savedLang || document.activeElement !== langInput) {
+                savedLang = lang;
+                langInput.value = lang;
                 syncInputSize();
               }
               currentText = updatedNode.textContent || "";

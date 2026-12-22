@@ -1,4 +1,5 @@
 import { createElement as h, useState, useCallback, useEffect, useRef } from "react";
+import { loadExcalidraw } from "@/lib/loadExcalidraw";
 import { invoke } from "@/lib/bridge";
 import { useStore } from "@/store";
 import { isLightTheme } from "@/lib/lazyRender";
@@ -53,7 +54,7 @@ export default function ExcalidrawView({ noteId }: { noteId: string }) {
     let cancelled = false;
     const load = async () => {
       try {
-        const excalidraw = await import("@excalidraw/excalidraw");
+        const excalidraw = await loadExcalidraw();
         if (!cancelled) setExcalidrawComponent(() => excalidraw.Excalidraw);
       } catch {
         if (!cancelled) setLoadError("Failed to load Excalidraw library");

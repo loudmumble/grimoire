@@ -8,9 +8,25 @@ All notable changes to Grimoire are documented in this file.
 - **Context menus match Obsidian again.** Export to PDF is back in the file explorer, editor (Edit, Source and Vim) and Reading mode menus. Tabs gained Close others, Close tabs to the right, Close all and the full note menu. Right-clicking a wikilink or web link offers Open link, Open in new tab, Open to the right, Open in new window and Copy link (or Create note for a missing note). Folders gained New canvas.
 - **Cloud sync with Google Drive and OneDrive** (Settings > Cloud Sync) on desktop, Android and iOS. Two-way, runs on open, on a timer and when you return to the app. When a note changes on two devices, both versions are kept, and notes with unsaved edits are never overwritten. Deletes go to the trash or recycle bin, and a sync that would delete much of the vault stops and asks first. Needs a free app registration under your own Google or Microsoft account (see docs/CLOUD_SYNC.md).
 - **iCloud Drive vaults on Mac and Windows**: create a vault in iCloud Drive from Settings > Cloud Sync. On macOS, files iCloud has offloaded are downloaded when the vault opens.
+- **Change code language** in the right-click menu of a code block.
 - **Reading mode settings** (Settings > Editor > Reading mode): match the editor, or set Reading mode's own font size, line height and paragraph spacing.
 
 ### Fixed
+- **Code blocks: the language can be changed again.** Click the language in the corner, or press Backspace at the very start of the code, to edit it. Backspace no longer merges the code into the paragraph above or drops its formatting. An empty block turns back into a paragraph. ` ```c++ `, `C#` and similar names work too.
+- **Saving a note changed text you hadn't touched.** HTML, escapes, frontmatter spacing, table layout, math, line breaks in table cells and text after a code block's language are now written back as they were.
+- **Code, JSON, CSV and text files lost their indentation** when edited, because they went through the Markdown editor. They now open as raw text, with highlighting.
+- **Pictures, audio, video and PDFs were missing in Reading mode**, and pictures with `%20` in their path in every mode.
+- **Links to files** (`[report](attachments/report.pdf)`) did nothing. They now open in Grimoire or in the default app. Dropped files with spaces in their name get a working link.
+- **Canvases, PDFs and pictures** open in Grimoire from the sidebar instead of the default app, so a canvas can be reopened. Files Grimoire can't show are never opened as notes.
+- **Drawings needed the internet** for their fonts and part of the editor. Everything now ships with the app.
+- **Mermaid diagrams** showed empty boxes.
+- **Editing:** the first line of a callout was hidden, `---` didn't make a divider, Shift+Enter and Tab misbehaved in tables, Backspace pulled items out of lists from the middle of the text, right-click acted on the old caret position, and Insert footnote produced a broken footnote.
+- **Source and Vim modes:** Ctrl+B, Ctrl+I and Ctrl+K work in Source mode, and the command palette opens in Vim mode.
+- **Quick Capture** lost the first letters typed, and its shortcut did nothing where system-wide shortcuts aren't available, such as Wayland.
+- **The Bookmarks tab** was partly cut off at the sidebar's default width.
+- **Opening a file in its default app** says so when it fails, instead of doing nothing.
+- **Git panel** shows Git's own explanation when a commit fails.
+- The unsaved dot stayed on after Ctrl+S, the status bar counted 0 words, and a link's hover preview stayed over the next note.
 - **Reading mode looked different from Edit mode.** Rendered notes inherited the editor's `pre-wrap`, so every line break became an extra blank line and notes were about twice as tall. Reading mode now uses the editor's spacing, width and blank-line handling.
 - **Readable line length** stopped limiting the editor's width. Fixed.
 - **Menus disagreed with each other.** The ⋮ menu moved files without updating links, and delete prompts called a trash move permanent. All menus now share one definition.

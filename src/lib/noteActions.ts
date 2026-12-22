@@ -14,7 +14,7 @@ import { deleteNoteFile, writeNote } from "@/lib/vault";
 import { renameNoteAndLinks, getLiveNoteContent, applyNoteContentChange, linkRepairWarning } from "@/lib/liveContent";
 import { appPrompt, appConfirm, appAlert } from "@/components/ui/AppDialog";
 import { openFolderPicker } from "@/components/ui/FolderPicker";
-import { buildRenamedPath } from "@/lib/fileTypes";
+import { buildRenamedPath, openInDefaultAppFailed } from "@/lib/fileTypes";
 import { openVersionHistory } from "@/components/ui/VersionHistory";
 import { parseWikilinkTarget, resolveHeadingSection, resolveBlockById } from "@/lib/blockRefs";
 
@@ -398,6 +398,7 @@ export async function openInDefaultApp(note: Note): Promise<void> {
     await invoke("open_in_default_app", { path: absoluteNotePath(vaultPath, note.path) });
   } catch (err) {
     console.error("Open in default app error:", err);
+    void appAlert(openInDefaultAppFailed(note.path));
   }
 }
 

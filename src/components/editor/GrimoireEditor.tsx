@@ -4,9 +4,9 @@ import AIFloatingToolbar from "./AIFloatingToolbar";
 import { Milkdown, MilkdownProvider, useEditor, useInstance } from "@milkdown/react";
 import { Editor, defaultValueCtx, editorViewCtx, editorViewOptionsCtx, parserCtx, rootCtx, serializerCtx, remarkStringifyOptionsCtx } from "@milkdown/core";
 import { $prose } from "@milkdown/utils";
-import { commonmark, emphasisStarInputRule, strongInputRule } from "@milkdown/preset-commonmark";
+import { commonmark, createCodeBlockInputRule, emphasisStarInputRule, hardbreakFilterNodes, insertHrInputRule, strongInputRule } from "@milkdown/preset-commonmark";
 import { emphasisStarFixInputRule, strongStarFixInputRule, strongUnderscoreFixInputRule } from "./emphasisFix";
-import { gfm, strikethroughInputRule } from "@milkdown/preset-gfm";
+import { gfm, remarkGFMPlugin, strikethroughInputRule } from "@milkdown/preset-gfm";
 import { strikethroughFixInputRule } from "./strikethroughFix";
 import { history } from "@milkdown/plugin-history";
 import { listener, listenerCtx } from "@milkdown/plugin-listener";
@@ -26,6 +26,8 @@ const SourceEditor = React.lazy(() => import("./SourceEditor"));
 import { wikilinkPlugin } from "./wikilinkPlugin";
 import { buildLinkMenu, buildEditorFileItems, linkFromElement, type LinkAtPointer } from "@/components/menus/noteMenus";
 import { isMobilePlatform } from "@/lib/noteActions";
+import { isMarkdownFile } from "@/lib/fileTypes";
+import { isVaultFileLink, openVaultFileLink } from "@/lib/vaultLinks";
 import { makeImageEmbedPlugin } from "./imageEmbedPlugin";
 import { makeWikilinkAutocompletePlugin } from "./wikilinkAutocomplete";
 import { makeCalloutsPlugin } from "./calloutsPlugin";
@@ -37,9 +39,12 @@ import { formatWrapPlugin } from "./formatWrapPlugin";
 import { editableCodeBlockPlugin } from "./codeBlockPlugin";
 import { listBackspacePlugin } from "./listBackspacePlugin";
 import { remarkPreserveBlankLinesPlugin, grimoireFlowJoin } from "./blankLinePlugin";
+import { horizontalRuleInputRule } from "./horizontalRule";
+import { breakHandler, remarkTableBreaksPlugin } from "./tableBreaks";
 import { makeClipboardImagePlugin } from "./clipboardImagePlugin";
 import { navigationKeymapPlugin } from "./navigationKeymap";
 import { codeBlockGapCursorKeymap, gapCursorBase } from "./codeBlockGapCursor";
+import { codeBlockKeysPlugin, codeBlockPosAtSelection, focusCodeLanguage } from "./codeBlockKeys";
 import ContextMenu, { MenuItemDef } from "@/components/ContextMenu";
 import { buildSpellSuggestionItems, type SpellContext } from "@/lib/spellcheck";
 import { buildEditorAISubmenu, type EditorAIAdapter } from "./editorAIActions";
@@ -70,7 +75,7 @@ import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/
 // preset-commonmark's emphasis-star/strong input rules lack CommonMark flanking
 // checks ("5 * 3 * 2" italicized " 3 ") — swap for strict versions.
 const commonmarkFixed = commonmark.filter(
-  (p) => p !== emphasisStarInputRule && p !== strongInputRule
+  (p) => p !== emphasisStarInputRule && p !== strongInputRule && p !== createCodeBlockInputRule && p !== insertHrInputRule
 );
 // preset-gfm's strikethrough input rule misfires on single/partial tildes —
 // swap for the strict double-tilde rule.
@@ -105,7 +110,9 @@ interface GrimoireEditorProps {
   contentReady?: boolean;
 }
 
-const FM_RE = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/;
+// Includes the blank lines after the closing ---, which the markdown parser
+// would otherwise drop from the file on the first edit.
+const FM_RE = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)(?:[ \t]*\r?\n)*/;
 
 function splitFrontmatter(content: string): { fm: string; body: string } {
   const m = content.match(FM_RE);
@@ -175,7 +182,10 @@ function wrapSelection(prefix: string, suffix?: string): void {
   if (selected.startsWith(open) && selected.endsWith(close) && selected.length > open.length + close.length) {
     view.dispatch(state.tr.insertText(selected.slice(open.length, selected.length - close.length), from, to));
   } else {
-    view.dispatch(state.tr.insertText(open + selected + close, from, to));
+    const tr = state.tr.insertText(open + selected + close, from, to);
+    // Nothing selected: leave the caret between the markers, ready to type.
+    if (from === to) tr.setSelection(TextSelection.create(tr.doc, from + open.length));
+    view.dispatch(tr);
   }
   view.focus();
 }
@@ -487,10 +497,10 @@ function insertTable(): void {
   insertBlockNode((schema) => {
     const { table, table_header_row, table_header, table_row, table_cell, paragraph } = schema.nodes;
     if (!table || !table_header_row || !table_header || !table_row || !table_cell || !paragraph) return null;
-    const h1 = table_header.create(null, paragraph.create(null, schema.text("Column 1")));
-    const h2 = table_header.create(null, paragraph.create(null, schema.text("Column 2")));
-    const c1 = table_cell.create(null, paragraph.create());
-    const c2 = table_cell.create(null, paragraph.create());
+    const h1 = table_header.create({ alignment: null }, paragraph.create(null, schema.text("Column 1")));
+    const h2 = table_header.create({ alignment: null }, paragraph.create(null, schema.text("Column 2")));
+    const c1 = table_cell.create({ alignment: null }, paragraph.create());
+    const c2 = table_cell.create({ alignment: null }, paragraph.create());
     return table.create(null, [
       table_header_row.create(null, [h1, h2]),
       table_row.create(null, [c1, c2]),
@@ -589,17 +599,37 @@ function currentTimeStr(): string {
 function insertMathBlock(): void {
   const view = getActiveEditorView();
   if (!view) return;
-  const mathBlock = view.state.schema.nodes.math_block;
-  if (mathBlock) {
-    insertBlockNode(() => mathBlock.create({ value: "" }), true);
-    return;
-  }
-  pmReplaceSelection("\n$$\n\n$$\n");
+  // A $$ block is a "latex" code block in this editor (see latexPlugin).
+  insertBlockNode((schema) => schema.nodes.code_block?.create({ language: "latex" }) ?? null, true);
+}
+
+/** Insert [^n] at the end of the selection and its definition at the end of the note. */
+function insertFootnote(): void {
+  const view = getActiveEditorView();
+  if (!view) return;
+  const { state } = view;
+  const { footnote_reference: ref, footnote_definition: def, paragraph } = state.schema.nodes;
+  if (!ref || !def || !paragraph) return;
+  const used = new Set<string>();
+  state.doc.descendants((n) => {
+    if (n.type === ref || n.type === def) used.add(String(n.attrs.label));
+  });
+  let n = 1;
+  while (used.has(String(n))) n++;
+  const label = String(n);
+  let tr = state.tr.insert(state.selection.to, ref.create({ label }));
+  // The `trailing` plugin keeps an empty paragraph last; the note goes above it.
+  const last = tr.doc.lastChild;
+  const at = tr.doc.content.size - (last?.type === paragraph && last.content.size === 0 ? last.nodeSize : 0);
+  tr = tr.insert(at, def.create({ label }, paragraph.create()));
+  tr = tr.setSelection(TextSelection.near(tr.doc.resolve(at + 2)));
+  view.dispatch(tr.scrollIntoView());
+  view.focus();
 }
 
 function buildInsertSubmenu(noteId: string): MenuItemDef[] {
   return [
-    { label: "Footnote", icon: <Bookmark size={ICON_SIZE} />, onClick: () => pmReplaceSelection("[^1]") },
+    { label: "Footnote", icon: <Bookmark size={ICON_SIZE} />, onClick: insertFootnote },
     { label: "Template…", icon: <FilePlus2 size={ICON_SIZE} />, onClick: () => window.dispatchEvent(new CustomEvent("grimoire:insert-template", { detail: { noteId } })) },
     { label: "Table", icon: <Table size={ICON_SIZE} />, onClick: insertTable },
     { label: "Callout", icon: <MessageSquare size={ICON_SIZE} />, onClick: insertCallout },
@@ -693,7 +723,7 @@ function buildTableSubmenu(): MenuItemDef[] | null {
         return rows.map((row, r) => {
           const cells: import("@milkdown/prose/model").Node[] = [];
           row.forEach((c) => cells.push(c));
-          const newCell = (r === 0 ? table_header : table_cell).create(null, paragraph.create());
+          const newCell = (r === 0 ? table_header : table_cell).create({ alignment: null }, paragraph.create());
           cells.splice(colIdx, 0, newCell);
           return row.type.create(row.attrs, cells);
         });
@@ -708,7 +738,7 @@ function buildTableSubmenu(): MenuItemDef[] | null {
         return rows.map((row, r) => {
           const cells: import("@milkdown/prose/model").Node[] = [];
           row.forEach((c) => cells.push(c));
-          const newCell = (r === 0 ? table_header : table_cell).create(null, paragraph.create());
+          const newCell = (r === 0 ? table_header : table_cell).create({ alignment: null }, paragraph.create());
           cells.splice(colIdx + 1, 0, newCell);
           return row.type.create(row.attrs, cells);
         });
@@ -853,8 +883,20 @@ function buildEditorContextMenuItems(
   const tableItems: MenuItemDef[] = tableSubmenu
     ? [{ label: "Table", icon: <Table size={ICON_SIZE} />, submenu: tableSubmenu }, { separator: true, label: "" }]
     : [];
+  const codePos = activeView ? codeBlockPosAtSelection(activeView.state) : null;
+  const codeItems: MenuItemDef[] = activeView && codePos !== null
+    ? [
+        {
+          id: "code.change-language", label: "Change code language", icon: <Code2 size={ICON_SIZE} />,
+          // After the menu has closed, or closing it would take the focus back.
+          onClick: () => { setTimeout(() => focusCodeLanguage(activeView, codePos), 0); },
+        },
+        { separator: true, label: "" },
+      ]
+    : [];
   return [
     ...linkItems,
+    ...codeItems,
     ...aiItems,
     {
       label: "Add link", icon: <Link size={ICON_SIZE} />, shortcut: "Ctrl+K",
@@ -1059,8 +1101,6 @@ function MilkdownEditor({
   attachmentFolderRef, mediaAutoplayRef, wikilinkFormatRef, noteFolderRef,
   isHidden,
 }: InnerProps) {
-  const markUnsaved = useStore((s) => s.markUnsaved);
-
   // True once the user actually edits this note's doc (keystroke/paste/drop/IME),
   // set immediately via the DOM "input" event — BEFORE Milkdown's 200ms
   // markdownUpdated debounce. Gates the on-demand serializer so a mere
@@ -1099,13 +1139,15 @@ function MilkdownEditor({
           fence: "`" as const,
           fences: true,
           rule: "-" as const,
-          // Don't reformat table column widths or alignment on every edit.
-          // remark-stringify defaults both to true which rewrites the source.
-          tableCellPadding: false,
-          tablePipeAlign: false,
+          handlers: { ...prev.handlers, break: breakHandler },
           // Preserve blank lines + keep tight lists tight (see blankLinePlugin).
           join: [...(prev.join ?? []), grimoireFlowJoin],
         }));
+        // Don't re-pad table columns on every edit. This is an option of the GFM
+        // plugin; set on remark-stringify it is silently ignored.
+        ctx.set(remarkGFMPlugin.options.key, { tablePipeAlign: false });
+        // Allow Shift+Enter in table cells; tableBreaks writes it as <br>.
+        ctx.set(hardbreakFilterNodes.key, ["code_block"]);
         ctx.update(editorViewOptionsCtx, (prev) => ({
           ...prev,
           // When spellcheck is off, also disable the mobile keyboard's autocorrect
@@ -1132,18 +1174,21 @@ function MilkdownEditor({
           // cleanContent only applies to Milkdown-serialized output (remark-stringify
           // over-escapes backslashes; Source/Vim modes must NOT run through this).
           editedRef.current = true; // backstop for the DOM "input" flag
+          // Marks the note unsaved itself, but only if the text really differs:
+          // this runs up to 200ms late, possibly after Ctrl+S has saved it.
           onChangeRef.current(cleanContent(fmRef.current + markdown));
-          markUnsaved(currentNoteId);
         });
       })
       .use(commonmarkFixed)
       // Must run before plugins that replace nodes (e.g. latex block
       // conversion) so block positions still describe the source text.
       .use(remarkPreserveBlankLinesPlugin)
+      .use(horizontalRuleInputRule)
       .use(emphasisStarFixInputRule)
       .use(strongStarFixInputRule)
       .use(strongUnderscoreFixInputRule)
       .use(gfmFixed)
+      .use(remarkTableBreaksPlugin)
       .use(strikethroughFixInputRule)
       .use(history)
       .use(listener)
@@ -1160,6 +1205,7 @@ function MilkdownEditor({
       .use(taskCheckboxPlugin)
       .use(latexPlugins)
       .use(formatWrapPlugin)
+      .use(codeBlockKeysPlugin) // before listBackspacePlugin: a fence can sit in a list item
       .use(listBackspacePlugin)
       .use(editableCodeBlockPlugin)
       .use(codeBlockGapCursorKeymap)
@@ -1256,6 +1302,8 @@ function MilkdownEditor({
         setActiveMarkdownGetter(serializeNow);
       };
       makeActive();
+      // Which note the shared editor holds; the e2e suites wait for it.
+      if (scrollContainerRef.current) scrollContainerRef.current.dataset.loadedNote = noteId;
       const gatedGetter = () => {
         const v = editor.ctx.get(editorViewCtx);
         const dirty = editedRef.current || (editRevisionKey.getState(v.state) ?? 0) > 0;
@@ -1270,10 +1318,13 @@ function MilkdownEditor({
       view.dom.addEventListener("focusin", makeActive);
       capturedFocusHandler = makeActive;
 
-      // For new "Untitled" notes, select the title text once on initial mount
+      // For new "Untitled" notes, select the title text once on initial mount.
+      // Only that once: this effect also runs for every note opened later in
+      // this editor, and used to select their headings (typing replaced them).
       if (!editedRef.current && initialBodyRef.current.startsWith("# Untitled") && loadedDocKeyRef.current === `${noteId}:${externalVersion}`) {
         selectUntitledHeading(view);
       }
+      initialBodyRef.current = "";
     } catch (err) {
       console.warn("Could not capture EditorView:", err);
     }
@@ -1295,7 +1346,7 @@ function MilkdownEditor({
         setActiveMarkdownGetter(null);
       }
     };
-  }, [loading, getEditor, fmRef, isHidden, noteId, contentReady, externalVersion]);
+  }, [loading, getEditor, fmRef, isHidden, noteId, contentReady, externalVersion, scrollContainerRef]);
 
   return <Milkdown />;
 }
@@ -1328,9 +1379,18 @@ export default function GrimoireEditor({
 
   const isReadOnly = readOnlyNoteIds.includes(noteId) || editorMode === "read";
   const isLargeFile = content.length > 500_000;
-  const isSourceMode = (editorMode === "source" || isLargeFile) && !isReadOnly;
+  const isPlainText = !isMarkdownFile(noteId);
+  const isSourceMode = (editorMode === "source" || isLargeFile || (isPlainText && !vimMode)) && !isReadOnly;
 
   const { fm, body } = useMemo(() => splitFrontmatter(content), [content]);
+  // Reading view of a code or text file: the file as it is, not as Markdown.
+  const readingBody = useMemo(() => {
+    if (!isPlainText) return body;
+    const longest = (content.match(/`{3,}/g) ?? []).reduce((max, run) => Math.max(max, run.length), 2);
+    const fence = "`".repeat(longest + 1);
+    const ext = noteId.split("/").pop()?.split(".").slice(1).pop() ?? "";
+    return `${fence}${ext}\n${content}\n${fence}`;
+  }, [isPlainText, body, content, noteId]);
   const fmRef = useRef(fm);
   const onChangeRef = useRef(onChange);
   const vaultPathRef = useRef(vaultPath);
@@ -1740,12 +1800,19 @@ export default function GrimoireEditor({
       const el = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
       if (!el) return;
       const href = el.getAttribute("href");
-      if (!href || !href.startsWith("http")) return;
+      if (!href) return;
+      if (isVaultFileLink(href)) {
+        e.preventDefault();
+        e.stopPropagation();
+        void openVaultFileLink(href, noteId);
+        return;
+      }
+      if (!href.startsWith("http")) return;
       e.preventDefault();
       e.stopPropagation();
       window.open(href, "_blank");
     },
-    []
+    [noteId]
   );
 
   const handleLinkClick = useCallback(
@@ -1763,6 +1830,22 @@ export default function GrimoireEditor({
       // Electron has no built-in context menu, so nothing native appears anyway;
       // spellcheck suggestions are merged in below via the IPC listener.
       e.stopPropagation();
+      // The code language field has its own text and selection; Cut or Paste
+      // from this menu would act on the note instead.
+      if (e.target instanceof HTMLInputElement) return;
+      // Every menu action works on the editor's selection, so make that the
+      // place that was right-clicked. The browser moves its own caret there too,
+      // but ProseMirror only hears of it after the menu has been built, so the
+      // Table and code block items were missing and Insert went to the old caret.
+      const view = getEditorViewForNote(noteId);
+      if (view && view.dom.contains(e.target as Node)) {
+        setActiveEditorView(view);
+        const at = view.posAtCoords({ left: e.clientX, top: e.clientY });
+        const { from, to } = view.state.selection;
+        if (at && (at.pos < from || at.pos > to || from === to)) {
+          view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(at.pos))));
+        }
+      }
       setCtxMenu({
         x: e.clientX,
         y: e.clientY,
@@ -1773,7 +1856,7 @@ export default function GrimoireEditor({
         containerEl: e.currentTarget,
       });
     },
-    []
+    [noteId]
   );
 
   const handleReadContextMenu = useCallback(
@@ -1848,7 +1931,7 @@ export default function GrimoireEditor({
               onClick={handleLinkClick}
               onContextMenu={handleReadContextMenu}
             >
-              <MarkdownPreview noteId={noteId} content={body} onWikilinkClick={openNoteRespectingSetting} />
+              <MarkdownPreview noteId={noteId} content={readingBody} onWikilinkClick={openNoteRespectingSetting} />
             </div>
           </>
         )}
@@ -1886,7 +1969,7 @@ export default function GrimoireEditor({
                     style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}
                     onContextMenu={handleReadContextMenu}
                   >
-                    <MarkdownPreview noteId={noteId} content={body} onWikilinkClick={openNoteRespectingSetting} />
+                    <MarkdownPreview noteId={noteId} content={readingBody} onWikilinkClick={openNoteRespectingSetting} />
                   </div>
                 </div>
               )}
@@ -1956,7 +2039,7 @@ export default function GrimoireEditor({
                   style={{ flex: 1, overflowY: "auto", overflowX: "clip", background: "var(--bg)" }}
                   onContextMenu={handleReadContextMenu}
                 >
-                  <MarkdownPreview noteId={noteId} content={body} onWikilinkClick={openNoteRespectingSetting} />
+                  <MarkdownPreview noteId={noteId} content={readingBody} onWikilinkClick={openNoteRespectingSetting} />
                 </div>
               </div>
             )}

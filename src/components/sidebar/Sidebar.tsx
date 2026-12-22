@@ -17,7 +17,7 @@ import { useShallow } from "zustand/react/shallow";
 import { deleteNoteFile, renameNoteFile, createFolder, writeNote, loadVault } from "@/lib/vault";
 import { buildNoteFileMenu } from "@/components/menus/noteMenus";
 import { isMobilePlatform, createCanvasInFolder } from "@/lib/noteActions";
-import { buildRenamedPath } from "@/lib/fileTypes";
+import { opensInGrimoire, buildRenamedPath } from "@/lib/fileTypes";
 import { sortNotes, type SortOrder } from "@/lib/sort";
 import { getLiveNoteContent, renameNoteAndLinks, linkRepairWarning } from "@/lib/liveContent";
 import { parseFrontmatterProps, serialiseFrontmatterProps } from "@/lib/frontmatter";
@@ -36,24 +36,6 @@ interface SidebarProps {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-/** Text-editable extensions that Grimoire can open natively in the editor. */
-const EDITABLE_EXTENSIONS = new Set([
-  "md", "txt", "markdown", "mdown", "mkdn", "mdwn", "org", "rst",
-  "adoc", "asciidoc", "tex", "wiki", "mediawiki", "textile",
-  "html", "htm", "xml", "json", "yaml", "yml", "toml", "ini", "cfg",
-  "csv", "tsv", "log", "sh", "bash", "zsh", "fish", "py", "rb", "rs",
-  "js", "ts", "jsx", "tsx", "css", "scss", "less", "go", "c", "cpp",
-  "h", "hpp", "java", "kt", "swift", "r", "lua", "pl", "pm",
-  "sql", "graphql", "proto", "excalidraw",
-]);
-
-/** Returns true if Grimoire can edit this file natively (text-based). */
-function isEditableFile(path: string): boolean {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  const basename = path.split("/").pop()?.toLowerCase() ?? "";
-  return EDITABLE_EXTENSIONS.has(ext) || basename === "makefile" || basename === "dockerfile" || !ext;
-}
 
 /** Lightweight file-type icon based on extension. */
 function getFileIcon(path: string, size = 11): React.ReactNode {
@@ -1625,14 +1607,10 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
         }
       }
 
-      if (isEditableFile(note.path)) {
-        if (openInNewWindowByDefault && onOpenInNewWindow) {
-          onOpenInNewWindow(note.id);
-        } else {
-          openNoteRespectingSetting(note.id);
-        }
-      } else if (vaultPath) {
-        invoke("open_in_default_app", { path: `${vaultPath}/${note.path}` }).catch(console.error);
+      if (openInNewWindowByDefault && onOpenInNewWindow && opensInGrimoire(note.path)) {
+        onOpenInNewWindow(note.id);
+      } else {
+        openNoteRespectingSetting(note.id);
       }
     },
     onRename: handleRename,
@@ -1655,6 +1633,9 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
   if (sidebarCollapsed && !isMobile) {
     return null;
   }
+
+  // At the default width the icons pushed the Bookmarks tab out of reach.
+  const tabIcons = isMobile || sidebarWidth >= 300;
 
   return (
     <div style={{ ...styles.sidebar, width: isMobile ? "100%" : sidebarWidth }} className="grimoire-sidebar">
@@ -1698,12 +1679,12 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
             style={{ ...styles.tab, ...(view === v ? styles.tabActive : {}) }}
             onClick={() => setView(v)}
           >
-            {v === "folders" && <><Folder size={12} /> Tree</>}
-            {v === "notes" && <><FileText size={12} /> Recent</>}
-            {v === "tags" && <><Hash size={12} /> Tags</>}
+            {v === "folders" && <>{tabIcons && <Folder size={12} />} Tree</>}
+            {v === "notes" && <>{tabIcons && <FileText size={12} />} Recent</>}
+            {v === "tags" && <>{tabIcons && <Hash size={12} />} Tags</>}
             {v === "starred" && (
               <>
-                <Bookmark size={12} /> Bookmarks
+                {tabIcons && <Bookmark size={12} />} Bookmarks
                 {starredNoteIds.length > 0 && <span style={styles.starBadge}>{starredNoteIds.length}</span>}
               </>
             )}
@@ -1944,7 +1925,7 @@ const styles: Record<string, React.CSSProperties> = {
   searchRow: { display: "flex", alignItems: "center", gap: 6, margin: "0 8px 6px", padding: "5px 8px", background: "var(--overlay)", borderRadius: 6 },
   searchInput: { flex: 1, fontSize: 12, color: "var(--text)" },
   clearBtn: { fontSize: 10, color: "var(--muted)", cursor: "pointer", padding: 0 },
-  tabs: { display: "flex", borderBottom: "1px solid var(--overlay)", padding: "0 8px" },
+  tabs: { display: "flex", flexWrap: "wrap", borderBottom: "1px solid var(--overlay)", padding: "0 8px" },
   tab: { display: "flex", alignItems: "center", gap: 4, padding: "5px 7px", fontSize: 11, color: "var(--subtle)", cursor: "pointer", borderBottom: "2px solid transparent" },
   tabActive: { color: "var(--lavender)", borderBottomColor: "var(--lavender)" },
   list: { flex: 1, overflowY: "auto", padding: "4px 0", minHeight: 0 },

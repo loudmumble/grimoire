@@ -312,11 +312,16 @@ export function registerSystemHandlers(getMainWindow: () => BrowserWindow | null
     // Normalize first so the extension check sees the same path the shell opens
     // (e.g. "payload.exe\\." normalizes to "payload.exe").
     const target = path.normalize(args.path);
-    const ext = path.extname(target).toLowerCase();
-    if (BLOCKED_OPEN_EXTS.has(ext)) {
-      throw new Error(`Refusing to execute file type: ${ext}`);
-    }
-    await shell.openPath(target);
+    const refuseExecutable = (file: string) => {
+      const ext = path.extname(file).toLowerCase();
+      if (BLOCKED_OPEN_EXTS.has(ext)) throw new Error(`Refusing to execute file type: ${ext}`);
+    };
+    refuseExecutable(target);
+    if (!fs.existsSync(target)) throw new Error(`File not found: ${target}`);
+    // A symlink called "report.pdf" may point at a script.
+    refuseExecutable(fs.realpathSync(target));
+    const failure = await shell.openPath(target);
+    if (failure) throw new Error(failure);
   });
 
   // Per-vault file watcher management so multiple windows on different vaults

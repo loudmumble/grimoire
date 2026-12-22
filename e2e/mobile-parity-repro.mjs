@@ -76,12 +76,10 @@ async function longPress(locator) {
 const platform = await page.evaluate(() => document.documentElement.getAttribute("data-platform"));
 check(platform === "mobile", "data-platform is mobile (Capacitor bridge selected)", `got=${platform}`);
 
-// ── 2. Open vault from the welcome screen ──
-const openBtn = page.getByText(/open.*vault|select.*vault|get started/i).first();
-if (await openBtn.count()) {
-  await openBtn.click();
-  await page.waitForTimeout(1500);
-}
+// ── 2. Create a vault from the welcome screen ──
+await page.getByText("New Vault", { exact: true }).first().click();
+await page.getByRole("button", { name: /^(OK|Create|Continue)$/ }).click();
+await page.waitForTimeout(1500);
 const navBar = await page.evaluate(() => !!document.querySelector("[data-mobile-navbar], nav") ||
   [...document.querySelectorAll("button")].some((b) => (b.getAttribute("aria-label") || "").match(/quick actions/i)));
 check(navBar, "mobile shell rendered after vault open");
@@ -101,6 +99,23 @@ await page.keyboard.press("Control+End");
 await page.keyboard.press("Enter");
 await page.keyboard.type("mobile parity needle content", { delay: 10 });
 await page.waitForTimeout(1800); // autosave
+
+// ── 3b. A code block's language can be changed by touch, and Backspace at the
+// start of the code goes to the language instead of dissolving the block ──
+await page.keyboard.press("Enter");
+await page.keyboard.type("```js ");
+await page.keyboard.type("let a = 1;");
+const lang = page.locator(".grimoire-prose .grimoire-custom-codeblock-lang").first();
+await lang.tap();
+await page.keyboard.press("Control+a");
+await page.keyboard.type("python");
+await page.keyboard.press("Enter");
+await page.keyboard.press("Home");
+await page.keyboard.press("Backspace");
+check(await lang.evaluate((el) => el === document.activeElement), "Backspace at the start of the code goes to the language");
+check((await lang.inputValue()) === "python" && (await page.locator(".grimoire-prose .codeblock-editable").first().innerText()).trim() === "let a = 1;",
+  "the language is changed and the code is intact");
+await page.waitForTimeout(1500);
 
 // ── 4. Long-press a sidebar note row → bottom-sheet context menu ──
 // Open the drawer via the nav bar (buttons are text-labeled)

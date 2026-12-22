@@ -7,9 +7,10 @@ import { useEffect, useRef } from "react";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { EditorState, EditorSelection, Compartment } from "@codemirror/state";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { syntaxHighlighting, defaultHighlightStyle, indentUnit } from "@codemirror/language";
+import { LanguageDescription, syntaxHighlighting, defaultHighlightStyle, indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { defaultKeymap, historyKeymap, history, indentWithTab } from "@codemirror/commands";
+import { isMarkdownFile } from "@/lib/fileTypes";
 import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { advancedTablesExtension } from "./advancedTablesExtension";
@@ -22,7 +23,7 @@ import {
   unregisterCmEditorViewForNote,
 } from "./cmEditorViewRef";
 import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
-import { useCodeMirrorContextMenu } from "./CodeMirrorContextMenu";
+import { useCodeMirrorContextMenu, wrapCmSelection } from "./CodeMirrorContextMenu";
 
 interface SourceEditorProps {
   noteId: string;
@@ -74,14 +75,23 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
   useEffect(() => {
     if (!containerRef.current) return;
 
+    // List continuation, table keys and ** wrapping belong to notes only.
+    const isMarkdown = isMarkdownFile(noteId);
+    const languageCompartment = new Compartment();
     const exts = [
       history(),
       highlightActiveLine(),
-      markdown({ base: markdownLanguage, codeLanguages: languages }),
+      languageCompartment.of(isMarkdown ? markdown({ base: markdownLanguage, codeLanguages: languages }) : []),
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       sourceTheme,
-      advancedTablesExtension,
+      isMarkdown ? advancedTablesExtension : [],
       // searchKeymap omitted: Ctrl+F is handled by GrimoireEditor's FindBar
+      // The shortcuts the context menu shows for these.
+      keymap.of(!isMarkdown ? [] : [
+        { key: "Mod-b", run: (v) => { wrapCmSelection(v, "**"); return true; } },
+        { key: "Mod-i", run: (v) => { wrapCmSelection(v, "*"); return true; } },
+        { key: "Mod-k", run: (v) => { wrapCmSelection(v, "[[", "]]"); return true; } },
+      ]),
       keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
       wrapCompartment.current.of(wordWrap ? EditorView.lineWrapping : []),
       spellCompartment.current.of(EditorView.contentAttributes.of({ spellcheck: String(spellCheck), autocorrect: spellCheck ? "on" : "off", autocapitalize: spellCheck ? "sentences" : "off" })),
@@ -106,6 +116,15 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
       }),
       parent: containerRef.current,
     });
+
+    if (!isMarkdown) {
+      const language = LanguageDescription.matchFilename(languages, noteId.split("/").pop() ?? "");
+      language?.load()
+        .then((support) => {
+          if (viewRef.current === view) view.dispatch({ effects: languageCompartment.reconfigure(support) });
+        })
+        .catch(console.error);
+    }
 
     // Add image paste handler — preventDefault must run synchronously before any await
     const onPaste = (event: ClipboardEvent) => {

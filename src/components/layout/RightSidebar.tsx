@@ -1556,6 +1556,12 @@ interface GitCommitData {
   message: string;
 }
 
+/** Git's own message, without Electron's "Error invoking remote method" wrapper. */
+function gitErrorText(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  return text.replace(/^(?:Error: )*Error invoking remote method '[^']+': (?:Error: )*/, "");
+}
+
 function GitPanel() {
   const vaultPath = useStore(useShallow((s) => s.vaultPath));
   const [status, setStatus] = useState<GitStatusData | null>(null);
@@ -1616,7 +1622,7 @@ function GitPanel() {
       setCommitMsg("");
       await refresh();
     } catch (e) {
-      setCommitResult({ ok: false, msg: String(e) });
+      setCommitResult({ ok: false, msg: gitErrorText(e) });
     } finally {
       setCommitting(false);
     }
@@ -1649,7 +1655,7 @@ function GitPanel() {
                 await invoke("git_init", { vault: vaultPath });
                 await refresh();
               } catch (e) {
-                setCommitResult({ ok: false, msg: String(e) });
+                setCommitResult({ ok: false, msg: gitErrorText(e) });
               }
             }}
           >
@@ -1745,7 +1751,7 @@ function GitPanel() {
                     await invoke(c.staged ? "git_unstage" : "git_stage", { vault: vaultPath, filePath: c.path });
                     await refresh();
                   } catch (err) {
-                    setCommitResult({ ok: false, msg: String(err) });
+                    setCommitResult({ ok: false, msg: gitErrorText(err) });
                   } finally {
                     setStagingBusy(false);
                   }
@@ -1778,7 +1784,7 @@ function GitPanel() {
             {committing ? "Committing…" : status?.changes.some((c) => c.staged) ? "Commit Staged" : "Commit All"}
           </button>
           {commitResult && (
-            <div style={{ fontSize: 10, color: commitResult.ok ? "var(--green)" : "var(--red)", lineHeight: 1.4, wordBreak: "break-word" }}>
+            <div style={{ fontSize: 10, color: commitResult.ok ? "var(--green)" : "var(--red)", lineHeight: 1.4, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>
               {commitResult.msg}
             </div>
           )}

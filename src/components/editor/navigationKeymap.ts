@@ -3,7 +3,7 @@ import { PluginKey, type Command } from "@milkdown/prose/state";
 import { AllSelection, TextSelection } from "@milkdown/prose/state";
 import { keymap } from "prosemirror-keymap";
 import { sinkListItem, liftListItem } from "prosemirror-schema-list";
-import { goToNextCell } from "prosemirror-tables";
+import { goToNextCell, isInTable } from "prosemirror-tables";
 
 import { useStore } from "@/store";
 
@@ -100,9 +100,77 @@ function getTabSize(): number {
   }
 }
 
+/** Tab in the last cell of a table: add a row and go to its first cell. */
+const addRowAtTableEnd: Command = (state, dispatch) => {
+  if (!isInTable(state)) return false;
+  const { $from } = state.selection;
+  let depth = $from.depth;
+  while (depth > 0 && $from.node(depth).type.name !== "table") depth--;
+  const table = $from.node(depth);
+  const { table_row: rowType, table_cell: cellType, paragraph } = state.schema.nodes;
+  const lastRow = table.lastChild;
+  if (depth === 0 || !lastRow || !rowType || !cellType) return false;
+  const cells = Array.from({ length: lastRow.childCount }, (_, i) =>
+    cellType.create({ alignment: lastRow.child(i).attrs.alignment ?? null }, paragraph.create()));
+  const at = $from.after(depth) - 1;
+  const tr = state.tr.insert(at, rowType.create(null, cells));
+  dispatch?.(tr.setSelection(TextSelection.near(tr.doc.resolve(at + 1))).scrollIntoView());
+  return true;
+};
+
+/** Start positions of the code lines the selection touches, or null outside a code block. */
+function codeLineStarts(state: import("@milkdown/prose/state").EditorState): number[] | null {
+  const { $from, $to } = state.selection;
+  if ($from.parent.type.name !== "code_block" || !$from.sameParent($to)) return null;
+  const text = $from.parent.textContent;
+  const starts = [text.lastIndexOf("\n", $from.parentOffset - 1) + 1];
+  if ($from.parentOffset === 0) starts[0] = 0;
+  for (let i = text.indexOf("\n", $from.parentOffset); i >= 0 && i + 1 < $to.parentOffset; i = text.indexOf("\n", i + 1)) {
+    starts.push(i + 1);
+  }
+  return starts.map((s) => $from.start() + s);
+}
+
+/** Ctrl+K: turn the selection into a [[link]], or start one at the caret. */
+const insertWikilink: Command = (state, dispatch) => {
+  const { from, to, $from, $to } = state.selection;
+  if (!$from.sameParent($to) || !$from.parent.isTextblock || $from.parent.type.spec.code) return false;
+  const text = state.doc.textBetween(from, to);
+  const tr = state.tr.insertText(`[[${text}]]`, from, to);
+  dispatch?.(tr.setSelection(TextSelection.create(tr.doc, text ? from + text.length + 4 : from + 2)));
+  return true;
+};
+
+/** Tab in a code block: spaces at the caret, or one more indent on each selected line. */
+export const indentCode: Command = (state, dispatch) => {
+  const lines = codeLineStarts(state);
+  if (!lines) return false;
+  const spaces = " ".repeat(getTabSize());
+  let tr = state.tr;
+  if (state.selection.empty) tr = tr.insertText(spaces);
+  else for (const at of lines.reverse()) tr = tr.insertText(spaces, at);
+  dispatch?.(tr);
+  return true;
+};
+
+/** Shift+Tab in a code block: one indent less on each selected line. */
+export const outdentCode: Command = (state, dispatch) => {
+  const lines = codeLineStarts(state);
+  if (!lines) return false;
+  const indent = new RegExp(`^(?:\\t| {1,${getTabSize()}})`);
+  let tr = state.tr;
+  for (const at of lines.reverse()) {
+    const n = (indent.exec(state.doc.textBetween(at, state.selection.$from.end()))?.[0] ?? "").length;
+    if (n > 0) tr = tr.delete(at, at + n);
+  }
+  if (tr.docChanged) dispatch?.(tr);
+  return true; // never let Shift+Tab leave the editor from inside code
+};
+
 const insertTab: Command = (state, dispatch) => {
   // In a table cell: advance to the next cell.
   if (goToNextCell(1)(state, dispatch)) return true;
+  if (addRowAtTableEnd(state, dispatch)) return true;
   // In a list item: sink it (increase nesting) instead of inserting spaces.
   const listItemType = state.schema.nodes.list_item;
   if (listItemType && sinkListItem(listItemType)(state, dispatch)) return true;
@@ -194,6 +262,7 @@ export const navigationKeymapPlugin = $prose(() => keymap({
   "Mod-Shift-Home": selectDocStart,
   "Mod-Shift-End": selectDocEnd,
   "Mod-a": selectAllDoc,
+  "Mod-k": insertWikilink,
   Home: cursorLineStart,
   End: cursorLineEnd,
   "Shift-Home": selectLineStart,

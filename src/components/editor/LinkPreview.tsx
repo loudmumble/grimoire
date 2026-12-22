@@ -37,6 +37,7 @@ export default function LinkPreview() {
   );
 
   const hidePreview = useCallback(() => {
+    if (hideTimer.current) clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => setPreview(null), 200);
   }, []);
 
@@ -51,7 +52,17 @@ export default function LinkPreview() {
         const target = el.getAttribute("data-target") ?? el.textContent ?? "";
         const rect = el.getBoundingClientRect();
         showPreview(target, rect.left, rect.bottom);
+      } else if (!previewRef.current?.contains(e.target as Node)) {
+        hidePreview();
       }
+    };
+
+    // Clicking a link swaps the note, which removes the hovered link from the
+    // page without a mouseout: the preview used to stay up over the new note.
+    const handleDismiss = (e: Event) => {
+      if (previewRef.current?.contains(e.target as Node)) return;
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+      setPreview(null);
     };
 
     const handleMouseOut = (e: MouseEvent) => {
@@ -61,9 +72,13 @@ export default function LinkPreview() {
 
     document.addEventListener("mouseover", handleMouseOver);
     document.addEventListener("mouseout", handleMouseOut);
+    document.addEventListener("mousedown", handleDismiss, true);
+    document.addEventListener("keydown", handleDismiss, true);
     return () => {
       document.removeEventListener("mouseover", handleMouseOver);
       document.removeEventListener("mouseout", handleMouseOut);
+      document.removeEventListener("mousedown", handleDismiss, true);
+      document.removeEventListener("keydown", handleDismiss, true);
       if (hideTimer.current) clearTimeout(hideTimer.current);
     };
   }, [showPreview, hidePreview]);

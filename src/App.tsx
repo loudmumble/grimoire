@@ -9,7 +9,7 @@ import { useShallow } from "zustand/react/shallow";
 import { computeReadingVars } from "@/lib/readingStyle";
 import { dropSelfWriteEchoes } from "@/lib/selfWriteEchoes";
 import { openNoteInNewWindow as openNoteInNewWindowAction } from "@/lib/noteActions";
-import { loadVault, writeNote as _writeNote, loadSnippets } from "@/lib/vault";
+import { loadVault, readNote, writeNote as _writeNote, loadSnippets } from "@/lib/vault";
 import { applyHljsTheme } from "@/lib/hljsTheme";
 import { getActiveEditorView, getEditorViewForNote } from "@/components/editor/editorViewRef";
 import { commitLiveEditorContent, getLiveNoteContent, refreshVaultMeta, installMetaBackfill } from "@/lib/liveContent";
@@ -116,7 +116,7 @@ const HtmlViewer = React.lazy(() => import("@/components/editor/HtmlViewer"));
 const FileRecoveryModal = React.lazy(() => import("@/components/ui/FileRecoveryModal"));
 const QuickCaptureModal = React.lazy(() => import("@/components/ui/QuickCaptureModal"));
 
-import { isCustomViewerFile, isHtmlFile } from "@/lib/fileTypes";
+import { isCustomViewerFile, isHtmlFile, isMarkdownFile } from "@/lib/fileTypes";
 import {
   enqueueHtmlWrite,
   writeHtmlWithConflictCheck,
@@ -1071,7 +1071,6 @@ function App() {
     commitLiveEditorContent(state.activeTabId ?? state.activeNoteId);
     commitLiveEditorContent(state.splitNoteId);
     state.flushPendingContent();
-    const { readNote } = await import("@/lib/vault");
     const changed = freshNotes.filter((n) => {
       if (!state.loadedNoteIds.has(n.id)) return false;
       const old = prevNotes.find((o) => o.id === n.id);
@@ -1580,9 +1579,9 @@ function App() {
   }
 
   function openRandomNote() {
-    if (notes.length === 0) return;
-    const idx = Math.floor(Math.random() * notes.length);
-    const pick = notes[idx];
+    // Notes only: the list also holds attachments, drawings and other files.
+    const pool = notes.filter((n) => isMarkdownFile(n.path));
+    const pick = pool[Math.floor(Math.random() * pool.length)];
     if (pick) navigateToNote(pick.id);
   }
 
@@ -1630,7 +1629,8 @@ function App() {
     const state = useStore.getState();
     const cm = targetNoteId
       ? getCmEditorViewForNote(targetNoteId)
-      : (state.editorMode === "source" || state.vimMode ? getActiveCmEditorView() : null);
+      : (state.editorMode === "source" || state.vimMode || !isMarkdownFile(state.activeTabId ?? state.activeNoteId ?? "")
+          ? getActiveCmEditorView() : null);
     if (cm) {
       if (targetNoteId && getCmEditorViewForNote(targetNoteId) !== cm) return false;
       const pos = cm.state.selection.main.from;
@@ -1684,7 +1684,6 @@ function App() {
     const chosen = await openTemplatePicker(templates);
     if (!chosen) return;
 
-    const { readNote } = await import("@/lib/vault");
     const raw = await readNote(vp, chosen).catch(() => "");
     if (!raw) return;
     const after = useStore.getState();
@@ -1868,9 +1867,6 @@ function App() {
     }
   }, [notesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Per-note last-saved content (split panes mean two notes can be in flight).
-  const lastSavedContent = useRef<Map<string, string>>(new Map());
-
   // Generalised content-change handler keyed by noteId — used by BOTH the main
   // editor and the split (reference) pane so each saves its own note.
   const handleContentChangeForNote = useCallback(
@@ -1911,11 +1907,6 @@ function App() {
         const contentToSave = useStore.getState().noteContent.get(noteId);
         if (contentToSave === undefined) { saveTimers.current.delete(noteId); return; }
 
-        if (contentToSave === lastSavedContent.current.get(noteId)) {
-          saveTimers.current.delete(noteId);
-          return;
-        }
-
         const words = contentToSave.trim().split(/\s+/).filter(Boolean).length;
         updateNote(noteId, { wordCount: words });
 
@@ -1929,7 +1920,8 @@ function App() {
           addToastRef.current?.(`Couldn't save "${note.title}": ${err instanceof Error ? err.message : String(err)}`, "error", 8000);
           return;
         }
-        lastSavedContent.current.set(noteId, contentToSave);
+        // Another vault opened during the write: this id is now a different note.
+        if (useStore.getState().vaultPath !== vaultPath) return;
         useStore.getState().setNoteMetaFromContent(noteId, contentToSave);
         // Only clear the dirty flag if nothing new was typed during the write.
         const after = useStore.getState();
@@ -1975,7 +1967,6 @@ function App() {
         addToastRef.current?.(`Couldn't save "${note.title}": ${err instanceof Error ? err.message : String(err)}`, "error", 8000);
         return;
       }
-      lastSavedContent.current.set(effectiveNoteId, content);
       useStore.getState().setNoteMetaFromContent(effectiveNoteId, content);
       markSaved(effectiveNoteId);
     }
@@ -2020,6 +2011,11 @@ function App() {
         if (pc) {
           e.preventDefault();
           try { pc.handler(); } catch (err) { console.error(`Plugin command ${pc.id} failed:`, err); }
+        } else if (combo === "Ctrl+Shift+G") {
+          // Normally a system-wide shortcut held by the main process, but it can't
+          // be registered on Wayland or when another app already owns it.
+          e.preventDefault();
+          setQuickCaptureOpen(true);
         }
         return;
       }
@@ -2152,7 +2148,6 @@ function App() {
       try {
         let base = existing ? (st.noteContent.get(existing.id) ?? existing.content) : `# ${today}\n`;
         if (existing && !base) {
-          const { readNote } = await import("@/lib/vault");
           base = await readNote(vp, existing.path).catch(() => `# ${today}\n`);
         }
         const nextContent = base.trimEnd() + "\n" + clip;
@@ -2716,6 +2711,7 @@ function App() {
           ) : !noteContentReady && (
             isCustomViewerFile(activeNote.path) ||
             editorMode === "source" ||
+            !isMarkdownFile(activeNote.path) ||
             (vimMode && editorMode !== "read" && !readOnlyNoteIds.includes(activeNote.id))
           ) ? (
             <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--muted)", fontSize: 13 }}>
@@ -2756,7 +2752,7 @@ function App() {
                 >
                   <ArrowRight size={13} />
                 </button>
-                {!isCustomViewerFile(activeNote.path) && (
+                {isMarkdownFile(activeNote.path) && (
                   <button
                     type="button"
                     onClick={() => useStore.getState().setShowFrontmatter(!showFrontmatter)}
@@ -2774,7 +2770,7 @@ function App() {
                   </button>
                 )}
               </div>
-              {showFrontmatter && !isCustomViewerFile(activeNote.path) && (
+              {showFrontmatter && isMarkdownFile(activeNote.path) && (
                 <FrontmatterEditor
                   content={activeNoteContent}
                   onChange={handleContentChange}
@@ -2949,7 +2945,7 @@ function App() {
             {activeNote && (
               <>
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>
-                  {activeNote.wordCount} words
+                  {activeNoteContent.trim() ? activeNoteContent.trim().split(/\s+/).length : 0} words
                 </span>
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>
                   {activeNoteContent.length} chars

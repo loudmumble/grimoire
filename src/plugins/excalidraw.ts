@@ -1,5 +1,6 @@
 import { createElement as h, useState, useEffect } from "react";
 import type React from "react";
+import { loadExcalidraw } from "@/lib/loadExcalidraw";
 import type { GrimoirePlugin } from "@/lib/plugins";
 import { invoke } from "@/lib/bridge";
 import { useStore } from "@/store";
@@ -102,7 +103,7 @@ export function ExcalidrawInlineRenderer({ filePath, theme }: { filePath: string
   useEffect(() => {
     const load = async () => {
       try {
-        const excalidraw = await import("@excalidraw/excalidraw");
+        const excalidraw = await loadExcalidraw();
         setExcalidrawComponent(() => excalidraw.Excalidraw);
       } catch {
         setError("Failed to load Excalidraw");

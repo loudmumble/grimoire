@@ -94,8 +94,15 @@ export const formatWrapPlugin = $prose(
                 text ? state.schema.text(text) : undefined,
               );
               let tr = state.tr.replaceRangeWith(from, to, block);
-              // Cursor inside the new block, whole code text selected.
-              const start = tr.mapping.map(from) + 1;
+              // Cursor inside the new block, whole code text selected. The
+              // replace may have swallowed whole paragraphs, so look for the
+              // block instead of assuming it sits at `from`.
+              let start = -1;
+              tr.doc.nodesBetween(Math.max(0, $from.before(1) - 1), tr.doc.content.size, (n, pos) => {
+                if (start < 0 && n.type === codeBlockType && n.textContent === text) start = pos + 1;
+                return start < 0;
+              });
+              if (start < 0) return true;
               tr = tr.setSelection(
                 TextSelection.create(tr.doc, start, start + text.length),
               ).scrollIntoView();

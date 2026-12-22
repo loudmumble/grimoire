@@ -263,6 +263,18 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
       <div
         ref={containerRef}
         onContextMenu={onContextMenu}
+        // Vim takes Ctrl+P ("up") and stops the event, so the command palette
+        // could not be opened and its text was run as Vim commands instead.
+        onKeyDownCapture={(e) => {
+          const parts = [e.ctrlKey || e.metaKey ? "Ctrl" : "", e.shiftKey ? "Shift" : "", e.altKey ? "Alt" : "",
+            e.key.length === 1 ? e.key.toUpperCase() : e.key].filter(Boolean);
+          const { hotkeys, setCommandPaletteOpen } = useStore.getState();
+          if (parts.length > 1 && hotkeys.find((h) => h.id === "command-palette")?.binding === parts.join("+")) {
+            e.preventDefault();
+            e.stopPropagation();
+            setCommandPaletteOpen(true);
+          }
+        }}
         style={{
           flex: 1,
           minWidth: 0,
