@@ -141,6 +141,32 @@ const insertWikilink: Command = (state, dispatch) => {
   return true;
 };
 
+/** Tab in a code block: spaces at the caret, or one more indent on each selected line. */
+export const indentCode: Command = (state, dispatch) => {
+  const lines = codeLineStarts(state);
+  if (!lines) return false;
+  const spaces = " ".repeat(getTabSize());
+  let tr = state.tr;
+  if (state.selection.empty) tr = tr.insertText(spaces);
+  else for (const at of lines.reverse()) tr = tr.insertText(spaces, at);
+  dispatch?.(tr);
+  return true;
+};
+
+/** Shift+Tab in a code block: one indent less on each selected line. */
+export const outdentCode: Command = (state, dispatch) => {
+  const lines = codeLineStarts(state);
+  if (!lines) return false;
+  const indent = new RegExp(`^(?:\\t| {1,${getTabSize()}})`);
+  let tr = state.tr;
+  for (const at of lines.reverse()) {
+    const n = (indent.exec(state.doc.textBetween(at, state.selection.$from.end()))?.[0] ?? "").length;
+    if (n > 0) tr = tr.delete(at, at + n);
+  }
+  if (tr.docChanged) dispatch?.(tr);
+  return true; // never let Shift+Tab leave the editor from inside code
+};
+
 const insertTab: Command = (state, dispatch) => {
   // In a table cell: advance to the next cell.
   if (goToNextCell(1)(state, dispatch)) return true;
@@ -152,13 +178,6 @@ const insertTab: Command = (state, dispatch) => {
   const tabSize = getTabSize();
   const spaces = " ".repeat(tabSize);
   const { from, to } = state.selection;
-  const codeLines = from !== to ? codeLineStarts(state) : null;
-  if (codeLines) {
-    let tr = state.tr;
-    for (const at of codeLines.reverse()) tr = tr.insertText(spaces, at);
-    dispatch?.(tr);
-    return true;
-  }
   if (from !== to) {
     const { doc } = state;
     let tr = state.tr;
@@ -196,18 +215,6 @@ const outdentTab: Command = (state, dispatch) => {
   const tabSize = getTabSize();
   const { from, to } = state.selection;
   const { doc } = state;
-
-  const codeLines = codeLineStarts(state);
-  if (codeLines) {
-    let tr = state.tr;
-    for (const at of codeLines.reverse()) {
-      const line = doc.textBetween(at, state.selection.$from.end());
-      const n = (new RegExp(`^(?:\\t| {1,${tabSize}})`).exec(line)?.[0] ?? "").length;
-      if (n > 0) tr = tr.delete(at, at + n);
-    }
-    if (tr.docChanged) dispatch?.(tr);
-    return true; // never let Shift+Tab leave the editor from inside code
-  }
 
   const fromLine = doc.resolve(from);
   const toLine = doc.resolve(to);

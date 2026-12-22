@@ -212,7 +212,12 @@ export const editableCodeBlockPlugin = $prose(() =>
           };
           langInput.addEventListener("keydown", (e) => {
             if (e.isComposing) return;
-            if (e.ctrlKey || e.metaKey) { commitLang(); return; }
+            if (e.ctrlKey || e.metaKey) {
+              // Saving takes the language as typed; copy, select all and so on
+              // leave it a draft that Escape can still cancel.
+              if (e.key.toLowerCase() === "s") commitLang();
+              return;
+            }
             if (e.key === "Enter" || e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey)) {
               e.preventDefault();
               commitLang();

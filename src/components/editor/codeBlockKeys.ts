@@ -2,6 +2,7 @@ import { $prose } from "@milkdown/utils";
 import { Plugin, PluginKey, TextSelection, type EditorState } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
 import type { Node as PmNode, ResolvedPos } from "@milkdown/prose/model";
+import { indentCode, outdentCode } from "./navigationKeymap";
 
 /** Class of the language field in the code block header (see codeBlockPlugin). */
 export const CODE_LANG_CLASS = "grimoire-custom-codeblock-lang";
@@ -81,7 +82,7 @@ function handleDelete(view: EditorView, $from: ResolvedPos): boolean {
 }
 
 /**
- * Backspace/Delete at the edges of a code block.
+ * Backspace/Delete at the edges of a code block, and Tab inside one.
  *
  * ProseMirror's defaults join neighbouring textblocks, which for a code block
  * destroyed it: Backspace at its first character poured the code into the
@@ -94,6 +95,10 @@ export const codeBlockKeysPlugin = $prose(
       key: new PluginKey("grimoire-codeblock-keys"),
       props: {
         handleKeyDown(view, event) {
+          // Before the list keys: in a list item those would move the item instead.
+          if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            return (event.shiftKey ? outdentCode : indentCode)(view.state, view.dispatch);
+          }
           if (event.key !== "Backspace" && event.key !== "Delete") return false;
           const { selection } = view.state;
           if (!(selection instanceof TextSelection) || !selection.empty) return false;

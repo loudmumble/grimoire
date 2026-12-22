@@ -36,6 +36,7 @@ export async function launch(name, files, { env = {} } = {}) {
     env: {
       ...process.env,
       HOME: home,
+      USERPROFILE: home, // what os.homedir() reads on Windows
       XDG_CONFIG_HOME: path.join(home, ".config"),
       GRIMOIRE_VAULT: vault,
       GRIMOIRE_VAULT_NAME: name,

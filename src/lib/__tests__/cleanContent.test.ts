@@ -79,4 +79,22 @@ describe("cleanContent", () => {
     const input = "See \\[\\[My Note\\]\\] and !\\[\\[pic.png\\]\\]\n\n```md\n\\[\\[stay escaped\\]\\]\n```\n";
     expect(cleanContent(input)).toBe("See [[My Note]] and ![[pic.png]]\n\n```md\n\\[\\[stay escaped\\]\\]\n```\n");
   });
+
+  it("keeps escapes that stop a list item's text from becoming a list or heading", () => {
+    for (const text of ["- \\# x\n", "- \\- x\n", "- \\+ x\n", "- \\* x\n", "1. \\# x\n", "- [ ] \\# x\n", "> - \\# x\n"]) {
+      expect(cleanContent(text)).toBe(text);
+    }
+    expect(cleanContent("- \\#tag\n- a \\# b\n")).toBe("- #tag\n- a # b\n");
+  });
+
+  it("turns hand-typed links and definitions into Markdown, but not a link into an image", () => {
+    expect(cleanContent("\\[x]\\(https\\://e.com)\n")).toBe("[x](https://e.com)\n");
+    expect(cleanContent("\\[^1]\\: note\n")).toBe("[^1]: note\n");
+    expect(cleanContent("wow\\![x](y)\n")).toBe("wow\\![x](y)\n");
+    expect(cleanContent("hi\\! \\![[pic]]\n")).toBe("hi! ![[pic]]\n");
+  });
+
+  it("leaves dashes in front of text alone", () => {
+    expect(cleanContent("\\--- foo\n")).toBe("--- foo\n");
+  });
 });

@@ -112,8 +112,10 @@ export default function FileDrop({ noteId, onInsert, readOnly = false, children 
           destRelative,
         });
 
+        // Link targets are URLs: these characters would be read as something else.
+        const url = savedRelative.replace(/[%#?<>]/g, encodeURIComponent);
         // A path with spaces or brackets only parses as a link inside <…>.
-        const target = /[\s()]/.test(savedRelative) ? `<${savedRelative}>` : savedRelative;
+        const target = /[\s()]/.test(url) ? `<${url}>` : url;
         const label = filename.replace(/[[\]]/g, "\\$&");
         insertLines.push(`${isImageFile(filename) ? "!" : ""}[${label}](${target})`);
       } catch (err) {

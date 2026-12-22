@@ -90,6 +90,7 @@ await step("tasks", async () => {
   await side.getByLabel('Mark "nested job" complete').click();
   check(await until(async () => (await prose.locator('li[data-checked="true"]').count()) === 3), "ticking a task in the open note updates the editor");
   await side.getByRole("button", { name: /^Done/ }).click();
+  await open("Gamma");
   await side.getByText("buy milk").click();
   check(await showing("Chores"), "clicking a task opens its note");
 });

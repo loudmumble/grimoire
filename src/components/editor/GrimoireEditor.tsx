@@ -1384,7 +1384,7 @@ export default function GrimoireEditor({
   // Reading view of a code or text file: the file as it is, not as Markdown.
   const readingBody = useMemo(() => {
     if (!isPlainText) return body;
-    const longest = Math.max(2, ...(content.match(/`{3,}/g) ?? []).map((run) => run.length));
+    const longest = (content.match(/`{3,}/g) ?? []).reduce((max, run) => Math.max(max, run.length), 2);
     const fence = "`".repeat(longest + 1);
     const ext = noteId.split("/").pop()?.split(".").slice(1).pop() ?? "";
     return `${fence}${ext}\n${content}\n${fence}`;

@@ -36,6 +36,13 @@ const PROTECTED_RE =
 const HTML_OR_AUTOLINK_RE =
   /<(?:[a-zA-Z][a-zA-Z0-9-]*(?:\s+[a-zA-Z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|\/[a-zA-Z][a-zA-Z0-9-]*\s*>|[!?]|[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>|[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+>|(?:pre|script|style|textarea)\b)/y;
 
+/** Everything before the caret on a line that still counts as its start: quote, list and task markers. */
+const LINE_LEAD = String.raw`[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?[ \t>]*)*`;
+const AT_LINE_START_RE = new RegExp(`(?:^|\\n)${LINE_LEAD}$`);
+const LEADING_TAG_OR_SIGN_RE = new RegExp(String.raw`^(${LINE_LEAD})\\(#(?=[^\s#])|[+-](?=[^\s+-]))`, "gm");
+
+const LEADING_DASHES_RE = new RegExp(String.raw`^(${LINE_LEAD})\\(?=-{2,}[ \t]*\w)`, "gm");
+
 const SPACE_RE = /\s/;
 const PUNCT_RE = /[\p{P}\p{S}]/u;
 
@@ -72,7 +79,7 @@ function unescapeDelimiters(paragraph: string): string {
       (run.close && runs.some((r, j) => j < i && r.ch === run.ch && r.open));
     if (pairs) return;
     // A line-leading "* " would become a list item.
-    const lineStart = /(?:^|\n)[ \t>]*$/.test(paragraph.slice(Math.max(0, run.start - 80), run.start));
+    const lineStart = AT_LINE_START_RE.test(paragraph.slice(Math.max(0, run.start - 80), run.start));
     if (lineStart && run.ch !== "~" && (paragraph[run.end] ?? "\n").trim() === "") return;
     out += paragraph.slice(last, run.start) + paragraph.slice(run.start, run.end).replace(/\\/g, "");
     last = run.end;
@@ -127,8 +134,10 @@ export function cleanContent(content: string): string {
     cleaned = cleaned.replace(/!\\\[\\\[/g, "![[");
     cleaned = cleaned.replace(/\\\]\\\]/g, "]]");
     cleaned = cleaned.replace(/(?<!!)\\\[\\\[/g, "[[");
-    // Safe anywhere: these never change block structure.
-    cleaned = cleaned.replace(/(?<!\\)\\([$[\]()!=:@])/g, "$1");
+    // Brackets always lose their escapes: a link, footnote or definition typed
+    // by hand arrives here as escaped text and is meant as Markdown. Only a "!"
+    // in front of a link stays escaped, or the link would turn into an image.
+    cleaned = cleaned.replace(/(?<!\\)\\(?:!(?!\[(?!\[))|([$[\]()=:@]))/g, (_m, ch?: string) => ch ?? "!");
     // "www\\." is only escaped so it doesn't read as a bare web address.
     cleaned = cleaned.replace(/(?<=\bwww)\\\.(?=[-.\w])/gi, ".");
     if (/\\[*_~]/.test(cleaned)) {
@@ -136,9 +145,11 @@ export function cleanContent(content: string): string {
     }
     // Mid-line these are plain text; at line start they would form lists/headings.
     cleaned = cleaned.replace(/(?<=[^\n\\])\\([#+-])/g, (m, ch: string, at: number, all: string) =>
-      /(?:^|\n)[ \t>]*$/.test(all.slice(Math.max(0, at - 40), at)) ? m : ch);
+      AT_LINE_START_RE.test(all.slice(Math.max(0, at - 40), at)) ? m : ch);
     // "#tag" and "+1" are not a heading or a list, even at line start.
-    cleaned = cleaned.replace(/^([ \t>]*)\\(#(?=[^\s#])|[+-](?=[^\s+-]))/gm, "$1$2");
+    cleaned = cleaned.replace(LEADING_TAG_OR_SIGN_RE, "$1$2");
+    // Nor is "--- text" a rule or a list.
+    cleaned = cleaned.replace(LEADING_DASHES_RE, "$1");
     // "---" on its own after a blank line is a rule, which is what was typed.
     cleaned = cleaned.replace(/(^|\n\n)\\(-{3,}|\*{3,}|_{3,})(?=\n|$)/g, "$1$2");
     // "&" only needs escaping in front of something that reads as an entity.

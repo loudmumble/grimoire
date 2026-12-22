@@ -56,7 +56,8 @@ sel("backtick on selection", ({ kb }) => kb.type("`"), two("`two`"));
 sel("== on selection", ({ kb }) => kb.type("=="), two("==two=="));
 sel("replace selection", ({ kb }) => kb.type("2"), two("2"));
 sel("cut and paste", async ({ kb, mod }) => { await kb.press(`${mod}+x`); await kb.press("End"); await kb.press(`${mod}+v`); }, "one  threetwo\n\nEND\n");
-sel("undo redo", async ({ kb, mod }) => { await kb.press(`${mod}+b`); await kb.press(`${mod}+z`); await kb.press(`${mod}+Shift+z`); await kb.press(`${mod}+z`); }, P);
+sel("undo redo", async ({ kb, mod }) => { await kb.press(`${mod}+b`); await kb.press(`${mod}+z`); await kb.press(`${mod}+Shift+z`); }, two("**two**"));
+sel("undo after redo", async ({ kb, mod }) => { await kb.press(`${mod}+b`); await kb.press(`${mod}+z`); await kb.press(`${mod}+Shift+z`); await kb.press(`${mod}+z`); }, P);
 
 // ── Context menu on a selection ──
 const menu = (name, path, want, start = P, after = async () => {}) => add(`menu ${name}`, start, async (c) => {
@@ -136,6 +137,17 @@ add("Tab indents selected code lines", "```js\na\nb\nc\n```\n", async ({ page, k
   await page.locator(".grimoire-prose .codeblock-editable").click({ position: { x: 3, y: 8 } });
   await kb.press("Home"); await kb.press("Shift+ArrowDown"); await kb.press("Shift+End"); await kb.press("Tab");
 }, /^```js\n( {2,8})a\n\1b\nc\n```\n$/);
+add("Tab in code inside a list item indents the code", "- a\n- b\n  ```js\n  x\n  ```\n", async ({ page, kb }) => {
+  await page.locator(".grimoire-prose .codeblock-editable").click({ position: { x: 3, y: 8 } });
+  await kb.press("Home"); await kb.press("Tab");
+}, /^- a\n- b\n {2}```js\n {4,10}x\n {2}```\n$/);
+add("Shift+Tab in code inside a list item outdents the code", "- a\n- b\n  ```js\n      x\n  ```\n", async ({ page, kb }) => {
+  await page.locator(".grimoire-prose .codeblock-editable").click({ position: { x: 3, y: 8 } });
+  await kb.press("Shift+Tab");
+}, "- a\n- b\n  ```js\n  x\n  ```\n");
+add("--- in front of text keeps the text", "foo\n", async ({ prose, kb }) => {
+  await prose.locator("p").first().click(); await kb.press("Home"); await kb.type("--- ");
+}, "--- foo\n");
 add("Backspace in a second list paragraph", "- a\n\n  para\n- b\n", async ({ prose, kb }) => {
   await prose.locator("p", { hasText: "para" }).click(); await kb.press("Home"); await kb.press("Backspace");
 }, (s) => /^- a/.test(s) && /\n- b\n$/.test(s) && s.includes("para"));

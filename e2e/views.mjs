@@ -69,8 +69,10 @@ await step("home dashboard", async () => {
   await page.getByText("Open Tasks", { exact: true }).waitFor();
   await page.locator('button[title="Third"]').last().click();
   check(await showing("Third body"), "a recent note opens from the dashboard");
+  await page.locator('[title="Home dashboard"]').click();
+  await prose.waitFor({ state: "hidden" });
   await palette("Open Random Note");
-  check(await prose.isVisible(), "random note opens a note");
+  check(await until(() => prose.isVisible()), "random note opens a note");
 });
 
 await step("quick capture", async () => {

@@ -9,7 +9,7 @@ import { useShallow } from "zustand/react/shallow";
 import { computeReadingVars } from "@/lib/readingStyle";
 import { dropSelfWriteEchoes } from "@/lib/selfWriteEchoes";
 import { openNoteInNewWindow as openNoteInNewWindowAction } from "@/lib/noteActions";
-import { loadVault, writeNote as _writeNote, loadSnippets } from "@/lib/vault";
+import { loadVault, readNote, writeNote as _writeNote, loadSnippets } from "@/lib/vault";
 import { applyHljsTheme } from "@/lib/hljsTheme";
 import { getActiveEditorView, getEditorViewForNote } from "@/components/editor/editorViewRef";
 import { commitLiveEditorContent, getLiveNoteContent, refreshVaultMeta, installMetaBackfill } from "@/lib/liveContent";
@@ -1071,7 +1071,6 @@ function App() {
     commitLiveEditorContent(state.activeTabId ?? state.activeNoteId);
     commitLiveEditorContent(state.splitNoteId);
     state.flushPendingContent();
-    const { readNote } = await import("@/lib/vault");
     const changed = freshNotes.filter((n) => {
       if (!state.loadedNoteIds.has(n.id)) return false;
       const old = prevNotes.find((o) => o.id === n.id);
@@ -1581,7 +1580,7 @@ function App() {
 
   function openRandomNote() {
     // Notes only: the list also holds attachments, drawings and other files.
-    const pool = notes.filter((n) => n.path.toLowerCase().endsWith(".md"));
+    const pool = notes.filter((n) => isMarkdownFile(n.path));
     const pick = pool[Math.floor(Math.random() * pool.length)];
     if (pick) navigateToNote(pick.id);
   }
@@ -1685,7 +1684,6 @@ function App() {
     const chosen = await openTemplatePicker(templates);
     if (!chosen) return;
 
-    const { readNote } = await import("@/lib/vault");
     const raw = await readNote(vp, chosen).catch(() => "");
     if (!raw) return;
     const after = useStore.getState();
@@ -1913,10 +1911,15 @@ function App() {
         if (contentToSave === undefined) { saveTimers.current.delete(noteId); return; }
 
         if (contentToSave === lastSavedContent.current.get(noteId)) {
-          saveTimers.current.delete(noteId);
-          // Already on disk (Ctrl+S got there first), so not unsaved any more.
-          markSaved(noteId);
-          return;
+          // Probably on disk already (Ctrl+S got there first). Check: another
+          // program may have changed the file since we last saved this text.
+          const onDisk = await readNote(vaultPath, note.path).catch(() => null);
+          if (saveTimers.current.get(noteId) !== timer) return; // edited again meanwhile
+          if (onDisk === contentToSave) {
+            saveTimers.current.delete(noteId);
+            if (useStore.getState().noteContent.get(noteId) === contentToSave) markSaved(noteId);
+            return;
+          }
         }
 
         const words = contentToSave.trim().split(/\s+/).filter(Boolean).length;
@@ -2160,7 +2163,6 @@ function App() {
       try {
         let base = existing ? (st.noteContent.get(existing.id) ?? existing.content) : `# ${today}\n`;
         if (existing && !base) {
-          const { readNote } = await import("@/lib/vault");
           base = await readNote(vp, existing.path).catch(() => `# ${today}\n`);
         }
         const nextContent = base.trimEnd() + "\n" + clip;

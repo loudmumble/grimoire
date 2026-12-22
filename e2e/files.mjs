@@ -42,11 +42,13 @@ await step("new note", async () => {
   await kb.type("My Title", { delay: 15 });
   await kb.press("Enter");
   await kb.type("first line", { delay: 10 });
+  const marked = () => page.getByText(/^(Modified|\d+ unsaved)$/).first().isVisible();
+  check(await until(marked), "typing marks the note as modified");
   await kb.press(`${mod}+s`);
   await pause(700);
   const f = `${await active()}.md`;
   check(exists(f) && read(f) === "# My Title\n\nfirst line\n", "typing goes straight into the title and body", exists(f) ? JSON.stringify(read(f)) : f);
-  check(await until(async () => !(await page.locator("body").innerText()).includes("unsaved"), 4000), "a note saved with Ctrl+S stops being marked unsaved");
+  check(await until(async () => !(await marked()), 4000), "saving with Ctrl+S clears the mark");
 });
 
 await step("autosave", async () => {
@@ -56,6 +58,20 @@ await step("autosave", async () => {
   await kb.press("End");
   await kb.type(" AUTO", { delay: 10 });
   check(await until(() => read("gamma.md").includes("AUTO"), 8000), "edits are saved without Ctrl+S");
+});
+
+await step("same text after an external change", async () => {
+  const saved = read("gamma.md");
+  await pause(3200); // changes to a file we saved in the last 3 seconds count as our own
+  t.write("gamma.md", "changed elsewhere\n");
+  check(await until(async () => (await prose.innerText()).includes("changed elsewhere"), 15000), "an external change shows in the open note");
+  await page.locator('button:has-text("Source")').first().click();
+  await page.locator(".cm-content:visible").first().click();
+  await kb.press(`${mod}+a`);
+  await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
+  await kb.press(`${mod}+v`);
+  check(await until(() => read("gamma.md") === saved, 8000), "going back to the text saved before is written to disk", JSON.stringify(read("gamma.md")));
+  await page.locator('button:has-text("Edit")').first().click();
 });
 
 await step("follow links", async () => {

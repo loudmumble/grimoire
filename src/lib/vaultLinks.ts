@@ -47,7 +47,8 @@ export async function openVaultFileLink(href: string, fromNoteId: string): Promi
   const candidates = [resolveVaultPath("", target), resolveVaultPath(folder, target)].filter((p): p is string => p !== null);
   for (const path of candidates) {
     const lower = path.toLowerCase();
-    const note = notes.find((n) => n.path.toLowerCase() === lower || n.path.toLowerCase() === `${lower}.md`);
+    const note = notes.find((n) => n.path.toLowerCase() === lower)
+      ?? notes.find((n) => n.path.toLowerCase() === `${lower}.md`);
     if (note) {
       openNoteRespectingSetting(note.id);
       return;
