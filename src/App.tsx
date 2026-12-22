@@ -1942,6 +1942,8 @@ function App() {
           addToastRef.current?.(`Couldn't save "${note.title}": ${err instanceof Error ? err.message : String(err)}`, "error", 8000);
           return;
         }
+        // Another vault opened during the write: this id is now a different note.
+        if (useStore.getState().vaultPath !== vaultPath) return;
         lastSavedContent.current.set(noteId, contentToSave);
         useStore.getState().setNoteMetaFromContent(noteId, contentToSave);
         // Only clear the dirty flag if nothing new was typed during the write.

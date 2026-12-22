@@ -95,9 +95,9 @@ describe("cleanContent", () => {
   });
 
   it("stays fast on a line of many list markers", () => {
-    const line = "-  ".repeat(5000) + "x\n";
+    const lead = "-  ".repeat(5000);
     const start = performance.now();
-    expect(cleanContent(line)).toBe(line);
+    expect(cleanContent(`${lead}x \\# y\n`)).toBe(`${lead}x # y\n`);
     expect(performance.now() - start).toBeLessThan(1000);
   });
 

@@ -25,7 +25,7 @@
     "lint": "eslint . --report-unused-disable-directives --max-warnings 0",
     "test": "vitest run",
     "test:perf": "cross-env PERF_EVAL=1 vitest run src/lib/__tests__/perfEval.test.ts --maxWorkers=1",
-    "test:e2e": "node e2e/smoke.mjs && node e2e/window-close-dataloss-repro.mjs && node e2e/vault-search-repro.mjs && node e2e/context-menu-parity.mjs && node e2e/reading-edit-parity.mjs && node e2e/link-heading-split.mjs && node e2e/cloud-sync.mjs && node e2e/code-blocks.mjs && node e2e/editing.mjs && node e2e/files.mjs && node e2e/modes.mjs && node e2e/panels.mjs && node e2e/views.mjs && node e2e/attachments.mjs",
+    "test:e2e": "node e2e/run-all.mjs",
     "cap:sync": "npx cap sync android",
     "cap:build": "npm run build && npx cap sync android",
     "cap:open": "npx cap open android",

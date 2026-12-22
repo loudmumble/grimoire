@@ -190,6 +190,8 @@ for (const [i, [name, c]] of list.entries()) {
     await page.keyboard.type(file(i));
     await t.pause(80);
     await page.keyboard.press("Enter");
+    // On a slow machine the previous note is still up: typing would go there.
+    await page.locator(`[data-loaded-note^="${file(i)}"]`).waitFor();
     await prose.waitFor({ state: "visible", timeout: 5000 });
     await t.pause(250);
     if (c.start === "") await prose.click();
@@ -197,8 +199,11 @@ for (const [i, [name, c]] of list.entries()) {
     await t.pause(60);
     await page.keyboard.press(`${mod}+s`);
     await t.pause(180);
-    const got = t.read(`${file(i)}.md`);
-    const ok = typeof c.want === "string" ? got === c.want : c.want instanceof RegExp ? c.want.test(got) : c.want(got);
+    let got;
+    const ok = await t.until(() => {
+      got = t.read(`${file(i)}.md`);
+      return typeof c.want === "string" ? got === c.want : c.want instanceof RegExp ? c.want.test(got) : c.want(got);
+    }, 2000);
     t.check(ok, name, JSON.stringify(got));
   });
 }

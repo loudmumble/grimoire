@@ -1302,6 +1302,8 @@ function MilkdownEditor({
         setActiveMarkdownGetter(serializeNow);
       };
       makeActive();
+      // Which note the shared editor holds; the e2e suites wait for it.
+      if (scrollContainerRef.current) scrollContainerRef.current.dataset.loadedNote = noteId;
       const gatedGetter = () => {
         const v = editor.ctx.get(editorViewCtx);
         const dirty = editedRef.current || (editRevisionKey.getState(v.state) ?? 0) > 0;
@@ -1344,7 +1346,7 @@ function MilkdownEditor({
         setActiveMarkdownGetter(null);
       }
     };
-  }, [loading, getEditor, fmRef, isHidden, noteId, contentReady, externalVersion]);
+  }, [loading, getEditor, fmRef, isHidden, noteId, contentReady, externalVersion, scrollContainerRef]);
 
   return <Milkdown />;
 }

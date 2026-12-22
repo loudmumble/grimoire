@@ -74,7 +74,12 @@ export async function launch(name, files, { env = {} } = {}) {
     /** Click a note in the file tree and wait for the editor to show it. */
     async open(title, { editor = true } = {}) {
       await page.locator(".grimoire-sidebar").getByText(title, { exact: true }).first().click();
-      if (editor) await prose.waitFor({ state: "visible", timeout: 10000 });
+      if (editor) {
+        // The editor is shared: until it holds this note, keys go to the last one.
+        await page.waitForFunction((name) => [...document.querySelectorAll("[data-loaded-note]")]
+          .some((el) => el.dataset.loadedNote.split("/").pop().replace(/\.[^.]+$/, "") === name), title, { timeout: 10000 });
+        await prose.waitFor({ state: "visible", timeout: 10000 });
+      }
       await page.waitForTimeout(500);
     },
     /** Click through an open context menu by label, e.g. pick("Insert", "Table"). */
