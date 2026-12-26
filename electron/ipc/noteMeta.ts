@@ -6,7 +6,9 @@
  *
  * COPY of src/lib/noteMeta.ts for the Electron main process, which can't
  * import from src/. Edit both together; src/lib/__tests__/noteMeta.test.ts
- * asserts they produce identical output.
+ * asserts they produce identical output. On desktop the Rust port in
+ * src-rust/src/commands/note_meta.rs normally does this work; change it too.
+ * src-rust/tests/note_meta_cases.json keeps all three in step.
  */
 
 export interface NoteTask {

@@ -60,6 +60,8 @@ All notable changes to Grimoire are documented in this file.
 - `make test-e2e` / `npm run test:e2e`: Playwright click-through test of the built app.
 
 ### Performance
+- **Large vaults open faster on desktop.** On a 56,000-file test vault the file list appears in 1.7 seconds instead of 6, tags and tasks are ready after 2.7 seconds instead of 16, and the window no longer freezes for several seconds while names are sorted. The file listing and the note scan now run in Rust, with the TypeScript versions as a fallback.
+- **Watching a vault for outside changes** takes one system watch per vault on macOS and Windows and one per folder on Linux, instead of one per file. A note added by sync or another program no longer freezes a large vault while the list reloads.
 - **Lean `highlight.js` core** — replaced full 190-language bundle with `highlight.js/lib/core` + 31 common languages, shrinking the `highlight-js` chunk from ~970 kB to ~21 kB.
 - **Async & debounced store persistence** — `fileStorage.ts` now persists via async `system:write-config` (300ms debounce) with a synchronous `beforeunload` flush instead of blocking the renderer on every state update.
 - **Incremental file watcher deltas** — small external single-file edits refresh only affected notes instead of triggering a full vault rescan.

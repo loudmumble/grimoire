@@ -129,6 +129,12 @@ jobs:
       - name: Build all targets
         run: npm run build:all
 
+      # The unit test jobs have no native module, so this comparison runs here.
+      - name: Compare the Rust and TypeScript vault scans
+        run: npx vitest run electron/ipc/__tests__/vaultScan.test.ts
+        env:
+          REQUIRE_RUST: "1"
+
       # Ubuntu 24.04 blocks the user namespaces Chromium's sandbox needs.
       - name: Allow Chromium's sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

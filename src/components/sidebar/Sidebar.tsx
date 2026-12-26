@@ -18,7 +18,7 @@ import { deleteNoteFile, renameNoteFile, createFolder, writeNote, loadVault } fr
 import { buildNoteFileMenu } from "@/components/menus/noteMenus";
 import { isMobilePlatform, createCanvasInFolder } from "@/lib/noteActions";
 import { opensInGrimoire, buildRenamedPath } from "@/lib/fileTypes";
-import { sortNotes, type SortOrder } from "@/lib/sort";
+import { compareNames, sortNotes, type SortOrder } from "@/lib/sort";
 import { getLiveNoteContent, renameNoteAndLinks, linkRepairWarning } from "@/lib/liveContent";
 import { parseFrontmatterProps, serialiseFrontmatterProps } from "@/lib/frontmatter";
 import ContextMenu, { MenuItemDef } from "@/components/ContextMenu";
@@ -139,7 +139,7 @@ function flattenTreeForVirtual(tree: FolderNode, expandedFolders: string[]): Fla
 }
 
 function sortAndCount(node: FolderNode, order: SortOrder): number {
-  node.children.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  node.children.sort((a, b) => compareNames(a.name, b.name));
   node.notes = sortNotes(node.notes, order);
   let total = node.notes.length;
   for (const child of node.children) total += sortAndCount(child, order);

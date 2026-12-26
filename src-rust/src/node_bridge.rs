@@ -3,7 +3,7 @@ use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ThreadsafeFunction, ErrorStrategy, ThreadsafeFunctionCallMode};
 use serde_json::Value;
 use crate::commands::ai as ai_core;
-use crate::commands::{search_vault, build_search_index, search_index};
+use crate::commands::{search_vault, build_search_index, search_index, vault_scan};
 
 pub struct NodeReporter {
     pub callback: ThreadsafeFunction<Value, ErrorStrategy::Fatal>,
@@ -85,4 +85,32 @@ pub async fn rust_semantic_search(
     ).await.map_err(Error::from_reason)?;
     
     serde_json::to_value(results).map_err(|e| Error::from_reason(e.to_string()))
+}
+
+/// Every folder and file in the vault, as JSON: parsing one string is several
+/// times faster than handing Node 50,000 objects one property at a time.
+#[napi]
+pub async fn rust_list_vault_files(
+    vault: String,
+    all_extensions: bool,
+    show_hidden_folders: bool,
+    show_hidden_files: bool,
+) -> Result<String> {
+    tokio::task::spawn_blocking(move || {
+        let entries =
+            vault_scan::list_vault_files(&vault, all_extensions, show_hidden_folders, show_hidden_files)?;
+        serde_json::to_string(&entries).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| Error::from_reason(e.to_string()))?
+    .map_err(Error::from_reason)
+}
+
+/// `[path, metadata]` for every Markdown note, as JSON.
+#[napi]
+pub async fn rust_scan_vault_meta(vault: String) -> Result<String> {
+    tokio::task::spawn_blocking(move || serde_json::to_string(&vault_scan::scan_vault_meta(&vault)))
+        .await
+        .map_err(|e| Error::from_reason(e.to_string()))?
+        .map_err(|e| Error::from_reason(e.to_string()))
 }
