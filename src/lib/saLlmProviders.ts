@@ -43,21 +43,35 @@ export function parseSAProvidersRegistry(
   if (!doc || !Array.isArray(doc.providers)) {
     return [];
   }
+  const defaultProvider = typeof doc.defaultProvider === "string" ? doc.defaultProvider.trim() : "";
   const out: Array<{ id: string; name: string; defaultModel?: string; isDefault: boolean; config: ProviderConfig }> = [];
   for (const p of doc.providers) {
     if (!p || typeof p !== "object") continue;
     if (p.enabled !== true) continue;
-    if (typeof p.id !== "string" || !p.id.trim()) continue;
-    if (typeof p.baseUrl !== "string" || !/^https?:\/\//i.test(p.baseUrl.trim())) continue;
+    if (typeof p.id !== "string") continue;
+    const id = p.id.trim();
+    if (!id) continue;
+    if (typeof p.baseUrl !== "string") continue;
+    const trimmedUrl = p.baseUrl.trim();
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(trimmedUrl);
+    } catch {
+      continue;
+    }
+    if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || !parsedUrl.host || !parsedUrl.hostname) {
+      continue;
+    }
+    const baseUrl = trimmedUrl.replace(/\/+$/, "");
     const apiKey = p.apiKeyEnv && typeof p.apiKeyEnv === "string" ? envLookup(p.apiKeyEnv) || "" : "";
     out.push({
-      id: p.id.trim(),
-      name: typeof p.name === "string" && p.name.trim() ? p.name.trim() : p.id.trim(),
+      id,
+      name: typeof p.name === "string" && p.name.trim() ? p.name.trim() : id,
       defaultModel: typeof p.defaultModel === "string" ? p.defaultModel.trim() : undefined,
-      isDefault: doc.defaultProvider === p.id,
+      isDefault: defaultProvider !== "" && defaultProvider === id,
       config: {
-        type: inferProviderType(p),
-        baseUrl: p.baseUrl.trim().replace(/\/+$/, ""),
+        type: inferProviderType({ ...p, id, baseUrl }),
+        baseUrl,
         apiKey,
       },
     });
