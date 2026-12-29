@@ -13,7 +13,7 @@ import {
   MobileSearchIndex, SEARCH_TEXT_EXTS, SEARCH_SKIP_DIRS, MAX_FILE_SIZE_FOR_SEARCH,
   type SearchFs, type SearchFileMeta,
 } from "./mobileSearch";
-import { indexVault, getIndexStats, semanticSearch } from "./mobileEmbeddings";
+import { indexVault, getIndexStats, semanticSearch, hybridRagSearch } from "./mobileEmbeddings";
 import { extractNoteMeta, type NoteMeta } from "@/lib/noteMeta";
 import { findBacklinkIndex, findUnlinkedMentionIndex, snippetAround, type LinkHit } from "@/lib/linkScan";
 
@@ -937,6 +937,7 @@ export class CapacitorBridge implements IBridge {
       case "index_note": return indexVault(a) as T;
       case "get_index_stats": return getIndexStats(a) as T;
       case "semantic_search": return semanticSearch(a) as T;
+      case "hybrid_rag_search": return hybridRagSearch(a) as T;
 
       // ── System ──
       case "show_in_explorer": return undefined as T;

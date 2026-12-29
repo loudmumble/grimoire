@@ -20,7 +20,9 @@ import {
   executeMcpTool,
   buildAgentOpenApiSchema,
   type JsonRpcRequest,
+  type McpEngineOptions,
 } from "../mcp/grimoireMcp";
+import { addRuntimeSecretValues, type VaultAiPolicy } from "../security";
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -37,6 +39,11 @@ export interface AgentBridgeConfig {
   port: number;
   bearerToken: string;
   allowWrite: boolean;
+  policy?: VaultAiPolicy;
+  encapsulateOutput?: boolean;
+  redactSecrets?: boolean;
+  ollamaUrl?: string;
+  embedModel?: string;
   onActivity?: (ev: AgentBridgeActivityEvent) => void;
 }
 
@@ -99,7 +106,37 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown) {
   });
 }
 
+function buildMcpOptions(config: AgentBridgeConfig): McpEngineOptions {
+  return {
+    vaultPath: config.vaultPath,
+    allowWrite: config.allowWrite,
+    policy: config.policy,
+    encapsulateOutput: config.encapsulateOutput ?? true,
+    redactSecrets: config.redactSecrets ?? true,
+    ollamaUrl: config.ollamaUrl,
+    embedModel: config.embedModel,
+    onSecurityWarning: (ev) => {
+      const details = [
+        ...(ev.warnings.length > 0 ? [`stealth: ${ev.warnings.join(", ")}`] : []),
+        ...(ev.exfilDetections && ev.exfilDetections.length > 0 ? [`secrets: ${ev.exfilDetections.join(", ")}`] : []),
+      ].join("; ");
+      config.onActivity?.({
+        connector: "agent-bridge",
+        status: "error",
+        summary: `Security guard scrubbed ${ev.notePath} during ${ev.tool} (${details})`,
+        vaultPath: config.vaultPath,
+        notePath: ev.notePath,
+      });
+    },
+  };
+}
+
 export function createAgentBridgeServer(config: AgentBridgeConfig): Promise<AgentBridgeHandle> {
+  if (config.bearerToken) {
+    addRuntimeSecretValues([config.bearerToken]);
+  }
+  const mcpOpts = buildMcpOptions(config);
+
   return new Promise((resolve, reject) => {
     let boundPort = config.port;
 
@@ -140,10 +177,7 @@ export function createAgentBridgeServer(config: AgentBridgeConfig): Promise<Agen
           return;
         }
         const rpcReq = parsed.data as JsonRpcRequest;
-        const rpcResp = await handleMcpRequest(
-          { vaultPath: config.vaultPath, allowWrite: config.allowWrite },
-          rpcReq,
-        );
+        const rpcResp = await handleMcpRequest(mcpOpts, rpcReq);
         if (rpcReq?.method === "tools/call") {
           const rawName = (rpcReq.params as { name?: unknown } | undefined)?.name;
           const toolName = typeof rawName === "string" && rawName.trim() ? rawName : "unknown";
@@ -179,7 +213,7 @@ export function createAgentBridgeServer(config: AgentBridgeConfig): Promise<Agen
         }
         try {
           const result = await executeMcpTool(
-            { vaultPath: config.vaultPath, allowWrite: config.allowWrite },
+            mcpOpts,
             toolName,
             (parsed.data && typeof parsed.data === "object" ? parsed.data : {}) as Record<string, unknown>,
           );
@@ -197,7 +231,12 @@ export function createAgentBridgeServer(config: AgentBridgeConfig): Promise<Agen
           sendJson(res, 200, { ok: true, result });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          const status = msg.includes("Write access is disabled") ? 403 : 400;
+          const status =
+            msg.includes("Write access is disabled") ||
+            msg.includes("Access denied by vault AI policy") ||
+            msg.includes("sandboxed to")
+              ? 403
+              : 400;
           config.onActivity?.({
             connector: "agent-bridge",
             status: "error",
@@ -273,6 +312,11 @@ export function registerAgentBridgeHandlers() {
     port: number;
     bearerToken: string;
     allowWrite: boolean;
+    policy?: VaultAiPolicy;
+    encapsulateOutput?: boolean;
+    redactSecrets?: boolean;
+    ollamaUrl?: string;
+    embedModel?: string;
   }) => {
     assertAllowedVault(args.vault);
     if (!args.bearerToken || args.bearerToken.length < 16) {
@@ -303,6 +347,11 @@ export function registerAgentBridgeHandlers() {
           port,
           bearerToken: args.bearerToken,
           allowWrite: Boolean(args.allowWrite),
+          policy: args.policy,
+          encapsulateOutput: args.encapsulateOutput ?? true,
+          redactSecrets: args.redactSecrets ?? true,
+          ollamaUrl: args.ollamaUrl,
+          embedModel: args.embedModel,
           onActivity: broadcastAgentActivity,
         });
         if (gen !== bridgeLifecycleGen || event.sender.isDestroyed()) {

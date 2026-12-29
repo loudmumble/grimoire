@@ -217,6 +217,11 @@ interface GrimoireState {
   agentBridgeEnabled: boolean;
   agentBridgePort: number;
   agentBridgeAllowWrite: boolean;
+  agentBridgeIncludeExternalIngested: boolean;
+  agentBridgeAllowUnrestrictedWrites: boolean;
+  agentBridgeWriteFolder: string;
+  agentBridgeRedactSecrets: boolean;
+  agentBridgeEncapsulateOutput: boolean;
 
   // General settings
   autoSaveEnabled: boolean;
@@ -488,6 +493,11 @@ interface GrimoireState {
   setAgentBridgeEnabled: (v: boolean) => void;
   setAgentBridgePort: (v: number) => void;
   setAgentBridgeAllowWrite: (v: boolean) => void;
+  setAgentBridgeIncludeExternalIngested: (v: boolean) => void;
+  setAgentBridgeAllowUnrestrictedWrites: (v: boolean) => void;
+  setAgentBridgeWriteFolder: (v: string) => void;
+  setAgentBridgeRedactSecrets: (v: boolean) => void;
+  setAgentBridgeEncapsulateOutput: (v: boolean) => void;
   setAutoSaveEnabled: (v: boolean) => void;
   setAutoSaveInterval: (v: number) => void;
   setSpellCheck: (v: boolean) => void;
@@ -698,6 +708,11 @@ export const useStore = create<GrimoireState>()(
       agentBridgeEnabled: false,
       agentBridgePort: 27126,
       agentBridgeAllowWrite: false,
+      agentBridgeIncludeExternalIngested: false,
+      agentBridgeAllowUnrestrictedWrites: false,
+      agentBridgeWriteFolder: "Agent-Drafts",
+      agentBridgeRedactSecrets: true,
+      agentBridgeEncapsulateOutput: true,
 
       // General settings
       autoSaveEnabled: true,
@@ -1508,6 +1523,11 @@ export const useStore = create<GrimoireState>()(
       setAgentBridgeEnabled: (agentBridgeEnabled) => set({ agentBridgeEnabled }),
       setAgentBridgePort: (agentBridgePort) => set({ agentBridgePort }),
       setAgentBridgeAllowWrite: (agentBridgeAllowWrite) => set({ agentBridgeAllowWrite }),
+      setAgentBridgeIncludeExternalIngested: (agentBridgeIncludeExternalIngested) => set({ agentBridgeIncludeExternalIngested }),
+      setAgentBridgeAllowUnrestrictedWrites: (agentBridgeAllowUnrestrictedWrites) => set({ agentBridgeAllowUnrestrictedWrites }),
+      setAgentBridgeWriteFolder: (agentBridgeWriteFolder) => set({ agentBridgeWriteFolder }),
+      setAgentBridgeRedactSecrets: (agentBridgeRedactSecrets) => set({ agentBridgeRedactSecrets }),
+      setAgentBridgeEncapsulateOutput: (agentBridgeEncapsulateOutput) => set({ agentBridgeEncapsulateOutput }),
       setAutoSaveEnabled: (autoSaveEnabled) => set({ autoSaveEnabled }),
       setAutoSaveInterval: (autoSaveInterval) => set({ autoSaveInterval }),
       setSpellCheck: (spellCheck) => set({ spellCheck }),
@@ -1665,6 +1685,11 @@ export const useStore = create<GrimoireState>()(
         agentBridgeEnabled: s.agentBridgeEnabled,
         agentBridgePort: s.agentBridgePort,
         agentBridgeAllowWrite: s.agentBridgeAllowWrite,
+        agentBridgeIncludeExternalIngested: s.agentBridgeIncludeExternalIngested,
+        agentBridgeAllowUnrestrictedWrites: s.agentBridgeAllowUnrestrictedWrites,
+        agentBridgeWriteFolder: s.agentBridgeWriteFolder,
+        agentBridgeRedactSecrets: s.agentBridgeRedactSecrets,
+        agentBridgeEncapsulateOutput: s.agentBridgeEncapsulateOutput,
         openTabs: s.openTabs, activeTabId: s.activeTabId, accentColor: s.accentColor, fontFamily: s.fontFamily,
         autoSaveEnabled: s.autoSaveEnabled, autoSaveInterval: s.autoSaveInterval, spellCheck: s.spellCheck,
         newNoteLocation: s.newNoteLocation, newTabBehavior: s.newTabBehavior, specificFolderPath: s.specificFolderPath,

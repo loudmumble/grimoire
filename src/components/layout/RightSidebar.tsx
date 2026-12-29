@@ -9,8 +9,16 @@ import {
 } from "lucide-react";
 import { useStore, Note } from "@/store";
 import { useShallow } from "zustand/react/shallow";
-import { streamChat } from "@/lib/aiClient";
-import { buildVaultRagPrompt, type RagSource } from "@/lib/ragPrompt";
+import { streamChat, type ChatMessage } from "@/lib/aiClient";
+import { buildVaultRagMessages, buildActiveNoteRagMessages, type RagSource } from "@/lib/ragPrompt";
+import {
+  buildUntrustedDataSystemRule,
+  createPromptBoundary,
+  encapsulateUntrustedData,
+  parseNoteProvenance,
+  stripRemoteMarkdownImages,
+  type NoteTrustTier,
+} from "@/lib/security";
 import { linkifyMentions } from "@/lib/unlinkedMentions";
 import { writeNote } from "@/lib/vault";
 import { extractNoteMeta } from "@/lib/noteMeta";
@@ -600,28 +608,51 @@ function AILinksPanel({ activeNote }: { activeNote: Note }) {
       .slice(0, 60);
     if (!candidates.length) { setLoading(false); return; }
 
-    const prompt = `You are helping with a note-taking app. Given the note below, suggest which existing notes it should link to. Return ONLY a JSON array of titles.
+    const boundary = createPromptBoundary("grimoire_link_suggest");
+    const prov = parseNoteProvenance(activeNote.path, activeNote.content);
+    const encNote = encapsulateUntrustedData(
+      activeNote.content,
+      boundary,
+      { path: activeNote.path, title: activeNote.title, trust: prov.trust, source: prov.source },
+      { sanitize: true, redact: true, maxChars: 900 },
+    );
+    const encCandidates = encapsulateUntrustedData(
+      candidates.map((t) => "- " + t).join("\n"),
+      boundary,
+      { kind: "candidate-titles", source: "vault" },
+      { sanitize: true, redact: false },
+    );
 
-Note title: "${activeNote.title}"
-Note content:
-${activeNote.content.slice(0, 900)}
+    const prompt =
+      "Given the enclosed note, suggest which existing candidate notes it should link to. Return ONLY a JSON array of exact candidate titles.\n\n" +
+      encNote.wrapped +
+      "\n\nCandidate notes:\n" +
+      encCandidates.wrapped +
+      '\n\nReply with only a JSON array, e.g.: ["Title A", "Title B"]';
 
-Candidate notes:
-${candidates.map(t => "- " + t).join("\n")}
-
-Reply with only a JSON array, e.g.: ["Title A", "Title B"]`;
-
+    const candidateByLower = new Map(candidates.map((t) => [t.toLowerCase(), t]));
     try {
       let full = "";
       const stream = streamChat(inlineAI, [
-        { role: "system", content: "Respond only with a valid JSON array of strings. No other text." },
+        {
+          role: "system",
+          content:
+            "Respond only with a valid JSON array of strings chosen strictly from the candidate titles list. No other text.\n\n" +
+            buildUntrustedDataSystemRule(boundary),
+        },
         { role: "user", content: prompt },
       ]);
       for await (const chunk of stream) full += chunk;
       const m = full.match(/\[[\s\S]*?\]/);
       if (m) {
         const arr = JSON.parse(m[0]);
-        if (Array.isArray(arr)) setAiSuggestions(arr.filter((x): x is string => typeof x === "string"));
+        if (Array.isArray(arr)) {
+          const validated = arr
+            .filter((x): x is string => typeof x === "string")
+            .map((t) => candidateByLower.get(t.trim().toLowerCase()))
+            .filter((t): t is string => Boolean(t));
+          setAiSuggestions([...new Set(validated)]);
+        }
       }
     } catch (err) { console.warn("AI link suggestion unavailable:", err); }
     setLoading(false);
@@ -894,37 +925,90 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
 
-  // Builds the system prompt for a turn. In vault mode it retrieves grounding
-  // notes via semantic_search; returns the notes it used so they can be shown
-  // as clickable source chips. Falls back to current-note context on any error.
-  const noteSystemPrompt = useCallback(() => {
+  // Builds strictly separated `system` (instructions only) + `user` context
+  // (nonce-encapsulated note/RAG chunks) for a turn. In vault mode it prefers
+  // hybrid chunked RAG (`hybrid_rag_search`, falling back to `semantic_search`)
+  // and returns the matched notes as clickable source chips.
+  const buildActiveNoteContext = useCallback(() => {
     const noteContent = getNoteContent(activeNote.id);
-    return "You are a helpful assistant. The user is working on a note titled \"" + activeNote.title + "\".\n\nNote content:\n" + (noteContent || activeNote.content || "").slice(0, 12000);
+    return buildActiveNoteRagMessages({
+      title: activeNote.title,
+      path: activeNote.path,
+      content: noteContent || activeNote.content || "",
+      maxChars: 12_000,
+    });
   }, [getNoteContent, activeNote]);
 
-  const buildContext = useCallback(async (query: string, useVault: boolean): Promise<{ system: string; sources: Note[] }> => {
-    if (!useVault || !vaultPath) return { system: noteSystemPrompt(), sources: [] };
-    try {
-      const raw = await invoke<{ path: string; title: string; score: number; snippet: string }[]>(
-        "semantic_search",
-        { vault: vaultPath, ollamaUrl: embedAI.provider.baseUrl, embedModel: embedAI.model, query, topK: 6 },
-      );
-      const used: Note[] = [];
-      const ragSources: RagSource[] = [];
-      for (const r of raw.slice(0, 6)) {
-        const n = notes.find((nn) => nn.path === r.path || nn.id === r.path);
-        if (!n) continue;
-        used.push(n);
-        // Unloaded notes have no in-memory text; read them so RAG gets real
-        // context instead of an empty string (P1-1).
-        const text = await getLiveNoteContent(vaultPath, n).catch(() => r.snippet ?? "");
-        ragSources.push({ title: n.title, content: text.slice(0, 1200) });
-      }
-      return { system: buildVaultRagPrompt(ragSources), sources: used };
-    } catch (e) {
-      return { system: `${noteSystemPrompt()}\n\n(Note: whole-vault search was unavailable: ${String(e)})`, sources: [] };
+  const buildContext = useCallback(async (
+    query: string,
+    useVault: boolean,
+  ): Promise<{ system: string; contextMessage: string | null; sources: Note[] }> => {
+    if (!useVault || !vaultPath) {
+      const ctx = buildActiveNoteContext();
+      return { system: ctx.system, contextMessage: ctx.contextMessage, sources: [] };
     }
-  }, [vaultPath, embedAI, notes, noteSystemPrompt]);
+    try {
+      interface HybridChunkHit {
+        path: string;
+        title: string;
+        score: number;
+        snippet: string;
+        headingPath?: string;
+        chunkText?: string;
+        trust?: NoteTrustTier;
+        source?: string;
+      }
+
+      let raw: HybridChunkHit[];
+      try {
+        raw = await invoke<HybridChunkHit[]>(
+          "hybrid_rag_search",
+          {
+            vault: vaultPath,
+            ollamaUrl: embedAI.provider.baseUrl,
+            embedModel: embedAI.model,
+            query,
+            topK: 8,
+          },
+        );
+      } catch {
+        raw = await invoke<HybridChunkHit[]>(
+          "semantic_search",
+          { vault: vaultPath, ollamaUrl: embedAI.provider.baseUrl, embedModel: embedAI.model, query, topK: 6 },
+        );
+      }
+
+      const usedByPath = new Map<string, Note>();
+      const ragSources: RagSource[] = [];
+      for (const r of raw.slice(0, 8)) {
+        const n = notes.find((nn) => nn.path === r.path || nn.id === r.path);
+        if (n && !usedByPath.has(n.path)) usedByPath.set(n.path, n);
+        const chunkBody = r.chunkText?.trim()
+          ? r.chunkText
+          : n
+            ? (await getLiveNoteContent(vaultPath, n).catch(() => r.snippet ?? "")).slice(0, 1400)
+            : (r.snippet ?? "");
+        if (!chunkBody.trim()) continue;
+        ragSources.push({
+          title: n?.title ?? r.title,
+          path: n?.path ?? r.path,
+          heading: r.headingPath,
+          content: chunkBody,
+          trust: r.trust,
+          source: r.source,
+        });
+      }
+      const rag = buildVaultRagMessages(ragSources);
+      return { system: rag.system, contextMessage: rag.contextMessage, sources: [...usedByPath.values()] };
+    } catch (e) {
+      const fallback = buildActiveNoteContext();
+      return {
+        system: `${fallback.system}\n\n(Note: whole-vault search was unavailable: ${String(e)})`,
+        contextMessage: fallback.contextMessage,
+        sources: [],
+      };
+    }
+  }, [vaultPath, embedAI, notes, buildActiveNoteContext]);
 
   async function send(text: string, useVault: boolean = vaultMode) {
     const trimmed = text.trim();
@@ -945,7 +1029,7 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
     setMessages([...hist, ai]);
     let renderTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const { system: baseSystem, sources: used } = await buildContext(effectivePrompt, useVault);
+      const { system: baseSystem, contextMessage, sources: used } = await buildContext(effectivePrompt, useVault);
       if (ctrl.signal.aborted) return;
       setSources(used);
       const system = isCustomInstruction
@@ -954,10 +1038,12 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
       const requestMessages: Msg[] = isCustomInstruction
         ? [...messages, { role: "user", content: effectivePrompt }]
         : hist;
-      const stream = streamChat(inlineAI, [
+      const chatPayload: ChatMessage[] = [
         { role: "system", content: system },
+        ...(contextMessage ? [{ role: "user" as const, content: contextMessage }] : []),
         ...requestMessages,
-      ], ctrl.signal);
+      ];
+      const stream = streamChat(inlineAI, chatPayload, ctrl.signal);
       // Batch streaming updates — render at most every 80ms to reduce re-renders
       let needsRender = false;
       for await (const chunk of stream) {
@@ -967,7 +1053,7 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
         if (!renderTimer) {
           renderTimer = setTimeout(() => {
             if (needsRender && !ctrl.signal.aborted) {
-              setMessages([...hist, { ...ai }]);
+              setMessages([...hist, { ...ai, content: stripRemoteMarkdownImages(ai.content) }]);
               needsRender = false;
             }
             renderTimer = null;
@@ -976,6 +1062,7 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
       }
       // Final flush
       if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+      ai.content = stripRemoteMarkdownImages(ai.content);
       if (!ctrl.signal.aborted) setMessages([...hist, { ...ai }]);
     } catch (e) {
       if (renderTimer) { clearTimeout(renderTimer); }
@@ -1009,17 +1096,19 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
     try {
       const isCustomInstruction = lastUserMsg.content.trim().startsWith(">");
       const effectivePrompt = isCustomInstruction ? lastUserMsg.content.trim().slice(1).trim() : lastUserMsg.content;
-      const { system: baseSystem, sources: used } = await buildContext(effectivePrompt, vaultMode);
+      const { system: baseSystem, contextMessage, sources: used } = await buildContext(effectivePrompt, vaultMode);
       if (ctrl.signal.aborted) return;
       setSources(used);
       const system = isCustomInstruction
         ? `${baseSystem}\n\nFollow the user's custom instruction precisely when analyzing or transforming the note.`
         : baseSystem;
-      const stream = streamChat(inlineAI, [
+      const chatPayload: ChatMessage[] = [
         { role: "system", content: system },
+        ...(contextMessage ? [{ role: "user" as const, content: contextMessage }] : []),
         ...hist,
         { role: "user", content: effectivePrompt },
-      ], ctrl.signal);
+      ];
+      const stream = streamChat(inlineAI, chatPayload, ctrl.signal);
       let needsRender = false;
       for await (const chunk of stream) {
         if (ctrl.signal.aborted) break;
@@ -1028,7 +1117,7 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
         if (!renderTimer) {
           renderTimer = setTimeout(() => {
             if (needsRender && !ctrl.signal.aborted) {
-              setMessages([...hist, { role: "user", content: lastUserMsg.content }, { ...ai }]);
+              setMessages([...hist, { role: "user", content: lastUserMsg.content }, { ...ai, content: stripRemoteMarkdownImages(ai.content) }]);
               needsRender = false;
             }
             renderTimer = null;
@@ -1036,6 +1125,7 @@ function AIChatPanel({ activeNote }: { activeNote: Note }) {
         }
       }
       if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+      ai.content = stripRemoteMarkdownImages(ai.content);
       if (!ctrl.signal.aborted) setMessages([...hist, { role: "user", content: lastUserMsg.content }, { ...ai }]);
     } catch (e) {
       if (renderTimer) { clearTimeout(renderTimer); }

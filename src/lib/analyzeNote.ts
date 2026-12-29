@@ -7,6 +7,13 @@
  */
 
 import { streamChat, type AIRoleConfig, type ChatMessage } from "@/lib/aiClient";
+import {
+  buildUntrustedDataSystemRule,
+  createPromptBoundary,
+  encapsulateUntrustedData,
+  parseNoteProvenance,
+  stripRemoteMarkdownImages,
+} from "@/lib/security";
 
 export const ANALYSIS_HEADING = "## AI Analysis";
 
@@ -40,7 +47,7 @@ export function upsertAnalysisSection(
   analysis: string,
   heading = ANALYSIS_HEADING,
 ): string {
-  const body = analysis.trim();
+  const body = stripRemoteMarkdownImages(analysis.trim());
   const section = `${heading}\n\n${body}`;
   const range = findSectionRange(content, heading);
   if (!range) {
@@ -57,21 +64,30 @@ export function upsertAnalysisSection(
 export async function analyzeNoteContent(
   content: string,
   config: AIRoleConfig,
-  opts: { title?: string; signal?: AbortSignal; heading?: string } = {},
+  opts: { title?: string; path?: string; signal?: AbortSignal; heading?: string } = {},
 ): Promise<string> {
   const source = stripAnalysisSection(content, opts.heading ?? ANALYSIS_HEADING);
-  const titleLine = opts.title?.trim() ? `Note title: ${opts.title.trim()}\n\n` : "";
+  const boundary = createPromptBoundary("grimoire_note_analysis");
+  const prov = parseNoteProvenance(opts.path ?? `${opts.title ?? "note"}.md`, source);
+  const enc = encapsulateUntrustedData(
+    source,
+    boundary,
+    { path: opts.path, title: opts.title, trust: prov.trust, source: prov.source },
+    { sanitize: true, redact: true },
+  );
+
   const messages: ChatMessage[] = [
     {
       role: "system",
       content:
-        "You are a concise, thoughtful knowledge-base analyst. Return clean markdown bullet points without repeating the note verbatim.",
+        "You are a concise, thoughtful knowledge-base analyst. Return clean markdown bullet points without repeating the note verbatim.\n\n" +
+        buildUntrustedDataSystemRule(boundary),
     },
     {
       role: "user",
       content:
-        `Analyse the following note. Surface key takeaways, open questions or risks, and concrete next actions.\n\n` +
-        `${titleLine}---\n${source}\n---`,
+        "Analyse the enclosed note. Surface key takeaways, open questions or risks, and concrete next actions.\n\n" +
+        enc.wrapped,
     },
   ];
 
@@ -79,5 +95,5 @@ export async function analyzeNoteContent(
   for await (const chunk of streamChat(config, messages, opts.signal)) {
     out += chunk;
   }
-  return out.trim();
+  return stripRemoteMarkdownImages(out.trim());
 }

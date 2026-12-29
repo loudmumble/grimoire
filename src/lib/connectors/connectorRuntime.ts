@@ -346,6 +346,11 @@ export function useConnectorRuntime(vaultLockAcquired: boolean): void {
   const agentBridgeEnabled = useStore((s) => s.agentBridgeEnabled);
   const agentBridgePort = useStore((s) => s.agentBridgePort);
   const agentBridgeAllowWrite = useStore((s) => s.agentBridgeAllowWrite);
+  const agentBridgeIncludeExternalIngested = useStore((s) => s.agentBridgeIncludeExternalIngested);
+  const agentBridgeAllowUnrestrictedWrites = useStore((s) => s.agentBridgeAllowUnrestrictedWrites);
+  const agentBridgeWriteFolder = useStore((s) => s.agentBridgeWriteFolder);
+  const agentBridgeRedactSecrets = useStore((s) => s.agentBridgeRedactSecrets);
+  const agentBridgeEncapsulateOutput = useStore((s) => s.agentBridgeEncapsulateOutput);
   const plaudSyncIntervalMins = useStore((s) => s.plaudSyncIntervalMins);
   const plaudFolder = useStore((s) => s.plaudFolder);
   const plaudSinceDays = useStore((s) => s.plaudSinceDays);
@@ -465,17 +470,28 @@ export function useConnectorRuntime(vaultLockAcquired: boolean): void {
           await setSecret("mcp:bearerToken", token);
         }
         if (cancelled) return;
+        const stateNow = useStore.getState();
         const st = await invoke<{ running: boolean; port: number }>("agent-bridge:start", {
           vault: vaultPath,
           port: agentBridgePort,
           bearerToken: token,
           allowWrite: agentBridgeAllowWrite,
+          encapsulateOutput: agentBridgeEncapsulateOutput,
+          redactSecrets: agentBridgeRedactSecrets,
+          ollamaUrl: stateNow.embedAI?.provider?.baseUrl || undefined,
+          embedModel: stateNow.embedAI?.model || undefined,
+          policy: {
+            includeExternalIngested: agentBridgeIncludeExternalIngested,
+            writeSandboxFolder: agentBridgeAllowUnrestrictedWrites
+              ? null
+              : (agentBridgeWriteFolder.trim() || "Agent-Drafts"),
+          },
         });
         if (st.running) {
           recordConnectorActivity({
             connector: "agent-bridge",
             status: "ok",
-            summary: `Agent Bridge listening on http://127.0.0.1:${st.port} (${agentBridgeAllowWrite ? "read-write" : "read-only"})`,
+            summary: `Agent Bridge listening on http://127.0.0.1:${st.port} (${agentBridgeAllowWrite ? (agentBridgeAllowUnrestrictedWrites ? "read-write" : `sandboxed-write:${agentBridgeWriteFolder.trim() || "Agent-Drafts"}`) : "read-only"})`,
           });
         }
       } catch (err) {
@@ -490,7 +506,21 @@ export function useConnectorRuntime(vaultLockAcquired: boolean): void {
     return () => {
       cancelled = true;
     };
-  }, [isDesktop, ready, vaultPath, agentBridgeEnabled, agentBridgePort, agentBridgeAllowWrite, webhookEnabled, webhookPort]);
+  }, [
+    isDesktop,
+    ready,
+    vaultPath,
+    agentBridgeEnabled,
+    agentBridgePort,
+    agentBridgeAllowWrite,
+    agentBridgeIncludeExternalIngested,
+    agentBridgeAllowUnrestrictedWrites,
+    agentBridgeWriteFolder,
+    agentBridgeRedactSecrets,
+    agentBridgeEncapsulateOutput,
+    webhookEnabled,
+    webhookPort,
+  ]);
 
   // 4. Background Plaud Direct Sync poller (honors plaudEnabled && plaudSyncIntervalMins > 0)
   useEffect(() => {

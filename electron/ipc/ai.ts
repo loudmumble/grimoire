@@ -4,6 +4,15 @@ import * as path from "path";
 import * as crypto from "crypto";
 import { assertAllowedVault, isAllowedPath } from "./pathRegistry";
 import { hasParentSegment } from "./pathSafety";
+import {
+  chunkMarkdownNote,
+  evaluateNoteAccess,
+  normalizeVector,
+  stripMarkdownStealthChannels,
+} from "../security";
+import { searchVaultRagChunks, type RagChunkHit } from "../mcp/ragSearchDb";
+
+const EMBED_BATCH_SIZE = 32;
 
 function validateOllamaUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
@@ -37,6 +46,13 @@ interface RustBridgeModule {
     query: string,
     topK: number
   ) => Promise<SearchResult[]>;
+  rustHybridRagSearch?: (
+    vault: string,
+    ollamaUrl: string,
+    embedModel: string,
+    query: string,
+    topK: number
+  ) => Promise<RagChunkHit[]>;
   rustGetIndexStats?: (vault: string) => { indexed: number; total: number };
 }
 
@@ -90,6 +106,28 @@ function openDb(vault: string) {
       extraction   TEXT NOT NULL,
       updated_at   INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS note_chunks (
+      chunk_id     TEXT PRIMARY KEY,
+      note_path    TEXT NOT NULL,
+      chunk_index  INTEGER NOT NULL,
+      heading_path TEXT NOT NULL DEFAULT '',
+      content_hash TEXT NOT NULL,
+      embed_model  TEXT NOT NULL DEFAULT '',
+      chunk_text   TEXT NOT NULL,
+      embedding    BLOB NOT NULL,
+      trust_tier   TEXT NOT NULL DEFAULT 'local-authored',
+      source       TEXT NOT NULL DEFAULT 'local',
+      updated_at   INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_note_chunks_path ON note_chunks(note_path);
+    CREATE INDEX IF NOT EXISTS idx_note_chunks_model ON note_chunks(embed_model);
+    CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+      chunk_id UNINDEXED,
+      note_path,
+      heading_path,
+      chunk_text,
+      tokenize='porter unicode61'
+    );
   `);
   try { db.exec("ALTER TABLE embeddings ADD COLUMN embed_model TEXT NOT NULL DEFAULT ''"); } catch { /* already exists */ }
   return db;
@@ -141,10 +179,61 @@ async function fetchEmbedding(ollamaUrl: string, model: string, text: string): P
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model, input: truncated }),
+    signal: AbortSignal.timeout(30_000),
   });
   if (!resp.ok) throw new Error(`Ollama embedding failed: ${resp.status}`);
-  const data = await resp.json() as { embeddings?: number[][] };
+  const data = (await resp.json()) as { embeddings?: number[][] };
   return data.embeddings?.[0] ?? [];
+}
+
+async function fetchEmbeddingsBatchAligned(
+  ollamaUrl: string,
+  model: string,
+  texts: string[],
+): Promise<Array<number[] | null>> {
+  if (texts.length === 0) return [];
+  const results: Array<number[] | null> = [];
+  const isLlamaCpp = ollamaUrl.includes("11435") || ollamaUrl.includes("llama.cpp");
+
+  for (let offset = 0; offset < texts.length; offset += EMBED_BATCH_SIZE) {
+    const batch = texts.slice(offset, offset + EMBED_BATCH_SIZE);
+    let batchSucceeded = false;
+
+    if (!isLlamaCpp && batch.length > 1) {
+      try {
+        const resp = await fetch(`${ollamaUrl}/api/embed`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model, input: batch }),
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as { embeddings?: number[][] };
+          if (Array.isArray(data.embeddings) && data.embeddings.length === batch.length) {
+            for (const vec of data.embeddings) {
+              results.push(Array.isArray(vec) && vec.length > 0 ? normalizeVector(vec) : null);
+            }
+            batchSucceeded = true;
+          }
+        }
+      } catch {
+        // Fall through to per-item aligned fallback
+      }
+    }
+
+    if (!batchSucceeded) {
+      for (const item of batch) {
+        try {
+          const vec = await fetchEmbedding(ollamaUrl, model, item);
+          results.push(vec.length > 0 ? normalizeVector(vec) : null);
+        } catch {
+          results.push(null);
+        }
+      }
+    }
+  }
+
+  return results;
 }
 
 function cosineSimilarity(a: number[], b: number[]): number {
@@ -171,6 +260,12 @@ function blobToVec(buf: Buffer): number[] {
     vec.push(buf.readFloatLE(i));
   }
   return vec;
+}
+
+function deleteNoteFromIndex(db: ReturnType<typeof openDb>, notePath: string): void {
+  db.prepare("DELETE FROM embeddings WHERE note_path = ?").run(notePath);
+  db.prepare("DELETE FROM note_chunks WHERE note_path = ?").run(notePath);
+  db.prepare("DELETE FROM chunks_fts WHERE note_path = ?").run(notePath);
 }
 
 export function registerAIHandlers() {
@@ -218,43 +313,140 @@ export function registerAIHandlers() {
     const db = openDb(args.vault);
     try {
       const notes = collectNotes(args.vault);
-      const live = new Set(notes.map((n) => n.path));
-      const existingPaths = db.prepare("SELECT note_path FROM embeddings").all() as { note_path: string }[];
-      const del = db.prepare("DELETE FROM embeddings WHERE note_path = ?");
-      db.transaction(() => { for (const r of existingPaths) if (!live.has(r.note_path)) del.run(r.note_path); })();
+      const allowedNotes: Array<{
+        path: string;
+        content: string;
+        hash: string;
+        trust: string;
+        source: string;
+      }> = [];
+
+      for (const note of notes) {
+        const access = evaluateNoteAccess(note.path, note.content, { includeExternalIngested: true });
+        if (!access.allowed) continue;
+        allowedNotes.push({
+          path: note.path,
+          content: note.content,
+          hash: contentHash(note.content),
+          trust: access.provenance.trust,
+          source: access.provenance.source,
+        });
+      }
+
+      const live = new Set(allowedNotes.map((n) => n.path));
+      const existingPaths = new Set<string>([
+        ...(db.prepare("SELECT note_path FROM embeddings").all() as { note_path: string }[]).map((r) => r.note_path),
+        ...(db.prepare("SELECT DISTINCT note_path FROM note_chunks").all() as { note_path: string }[]).map((r) => r.note_path),
+      ]);
+      db.transaction(() => {
+        for (const p of existingPaths) {
+          if (!live.has(p)) deleteNoteFromIndex(db, p);
+        }
+      })();
+
       let indexed = 0;
       let skipped = 0;
 
-      const getStmt = db.prepare("SELECT content_hash FROM embeddings WHERE note_path = ? AND embed_model = ?");
-      const upsertStmt = db.prepare(
-        "INSERT OR REPLACE INTO embeddings (note_path, content_hash, embed_model, embedding, updated_at) VALUES (?, ?, ?, ?, ?)"
+      const getChunkStmt = db.prepare(
+        "SELECT 1 FROM note_chunks WHERE note_path = ? AND content_hash = ? AND embed_model = ? LIMIT 1",
       );
 
-      for (const note of notes) {
-        const hash = contentHash(note.content);
-        const existing = getStmt.get(note.path, args.embedModel) as { content_hash: string } | undefined;
-        if (existing?.content_hash === hash) {
+      interface PendingNote {
+        path: string;
+        hash: string;
+        trust: string;
+        source: string;
+        chunks: ReturnType<typeof chunkMarkdownNote>;
+      }
+      const pendingNotes: PendingNote[] = [];
+
+      for (const note of allowedNotes) {
+        const existing = getChunkStmt.get(note.path, note.hash, args.embedModel);
+        if (existing) {
           skipped++;
           continue;
         }
-
-        try {
-          const embedding = await fetchEmbedding(ollamaUrl, args.embedModel, note.content);
-          const blob = vecToBlob(embedding);
-          upsertStmt.run(note.path, hash, args.embedModel, blob, Date.now());
-          indexed++;
-
-          if (!sender.isDestroyed()) {
-            sender.send("index://progress", {
-              indexed,
-              skipped,
-              total: notes.length,
-              current_path: note.path,
-            });
-          }
-        } catch (err) {
-          console.warn(`Failed to embed ${note.path}:`, err);
+        const title = path.basename(note.path).replace(/\.md$/i, "");
+        const chunks = chunkMarkdownNote(note.content, { title, sanitize: true });
+        if (chunks.length === 0) {
+          skipped++;
+          continue;
         }
+        pendingNotes.push({
+          path: note.path,
+          hash: note.hash,
+          trust: note.trust,
+          source: note.source,
+          chunks,
+        });
+      }
+
+      const flatTexts: string[] = [];
+      const flatMap: Array<{ noteIdx: number; chunkIdx: number }> = [];
+      pendingNotes.forEach((n, ni) => {
+        n.chunks.forEach((ch, ci) => {
+          flatTexts.push(ch.headingPath ? `${ch.headingPath}\n${ch.text}` : ch.text);
+          flatMap.push({ noteIdx: ni, chunkIdx: ci });
+        });
+      });
+
+      const alignedVecs = await fetchEmbeddingsBatchAligned(ollamaUrl, args.embedModel, flatTexts);
+      const vecGrid: Array<Array<number[] | null>> = pendingNotes.map((n) => new Array(n.chunks.length).fill(null));
+      flatMap.forEach((loc, i) => {
+        vecGrid[loc.noteIdx][loc.chunkIdx] = alignedVecs[i] ?? null;
+      });
+
+      const insertChunk = db.prepare(
+        `INSERT OR REPLACE INTO note_chunks
+         (chunk_id, note_path, chunk_index, heading_path, content_hash, embed_model, chunk_text, embedding, trust_tier, source, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insertFts = db.prepare(
+        "INSERT INTO chunks_fts (chunk_id, note_path, heading_path, chunk_text) VALUES (?, ?, ?, ?)",
+      );
+      const upsertEmb = db.prepare(
+        "INSERT OR REPLACE INTO embeddings (note_path, content_hash, embed_model, embedding, updated_at) VALUES (?, ?, ?, ?, ?)",
+      );
+
+      const ts = Math.floor(Date.now() / 1000);
+      db.transaction(() => {
+        pendingNotes.forEach((n, ni) => {
+          deleteNoteFromIndex(db, n.path);
+          let firstVec: number[] | null = null;
+          n.chunks.forEach((ch, ci) => {
+            const vec = vecGrid[ni][ci];
+            if (!firstVec && vec) firstVec = vec;
+            const chunkId = `${n.path}#${ch.chunkIndex}`;
+            const blob = vec ? vecToBlob(vec) : Buffer.alloc(0);
+            insertChunk.run(
+              chunkId,
+              n.path,
+              ch.chunkIndex,
+              ch.headingPath,
+              n.hash,
+              args.embedModel,
+              ch.text,
+              blob,
+              n.trust,
+              n.source,
+              ts,
+            );
+            insertFts.run(chunkId, n.path, ch.headingPath, ch.text);
+          });
+          if (firstVec) {
+            upsertEmb.run(n.path, n.hash, args.embedModel, vecToBlob(firstVec), ts);
+          }
+          indexed++;
+        });
+      })();
+
+      if (!sender.isDestroyed()) {
+        sender.send("index://progress", {
+          indexed,
+          skipped,
+          total: allowedNotes.length,
+          current_path: "",
+        });
       }
       return indexed;
     } finally {
@@ -275,26 +467,77 @@ export function registerAIHandlers() {
     if (!full.startsWith(canonicalRoot + path.sep)) {
       throw new Error("Path traversal blocked");
     }
-    if (!fs.existsSync(full)) return { indexed: false };
-    const canonicalFull = fs.realpathSync(full);
-    if (!canonicalFull.startsWith(canonicalRoot + path.sep)) {
-      throw new Error("Path traversal blocked");
-    }
-
-    const content = fs.readFileSync(canonicalFull, "utf-8");
-    const hash = contentHash(content);
     const db = openDb(args.vault);
     try {
-      const getStmt = db.prepare("SELECT content_hash FROM embeddings WHERE note_path = ? AND embed_model = ?");
-      const existing = getStmt.get(args.path, args.embedModel) as { content_hash: string } | undefined;
-      if (existing?.content_hash === hash) {
+      if (!fs.existsSync(full)) {
+        deleteNoteFromIndex(db, args.path);
+        return { indexed: false };
+      }
+      const canonicalFull = fs.realpathSync(full);
+      if (!canonicalFull.startsWith(canonicalRoot + path.sep)) {
+        throw new Error("Path traversal blocked");
+      }
+
+      const content = fs.readFileSync(canonicalFull, "utf-8");
+      const access = evaluateNoteAccess(args.path, content, { includeExternalIngested: true });
+      if (!access.allowed || !content.trim()) {
+        deleteNoteFromIndex(db, args.path);
         return { indexed: false, skipped: true };
       }
-      const embedding = await fetchEmbedding(ollamaUrl, args.embedModel, content);
-      const blob = vecToBlob(embedding);
-      db.prepare(
-        "INSERT OR REPLACE INTO embeddings (note_path, content_hash, embed_model, embedding, updated_at) VALUES (?, ?, ?, ?, ?)"
-      ).run(args.path, hash, args.embedModel, blob, Date.now());
+
+      const hash = contentHash(content);
+      const existing = db
+        .prepare("SELECT 1 FROM note_chunks WHERE note_path = ? AND content_hash = ? AND embed_model = ? LIMIT 1")
+        .get(args.path, hash, args.embedModel);
+      if (existing) {
+        return { indexed: false, skipped: true };
+      }
+
+      const title = path.basename(args.path).replace(/\.md$/i, "");
+      const chunks = chunkMarkdownNote(content, { title, sanitize: true });
+      if (chunks.length === 0) {
+        deleteNoteFromIndex(db, args.path);
+        return { indexed: false, skipped: true };
+      }
+
+      const inputs = chunks.map((c) => (c.headingPath ? `${c.headingPath}\n${c.text}` : c.text));
+      const vecs = await fetchEmbeddingsBatchAligned(ollamaUrl, args.embedModel, inputs);
+      const ts = Math.floor(Date.now() / 1000);
+
+      db.transaction(() => {
+        deleteNoteFromIndex(db, args.path);
+        let firstVec: number[] | null = null;
+        chunks.forEach((ch, ci) => {
+          const vec = vecs[ci];
+          if (!firstVec && vec) firstVec = vec;
+          const chunkId = `${args.path}#${ch.chunkIndex}`;
+          db.prepare(
+            `INSERT OR REPLACE INTO note_chunks
+             (chunk_id, note_path, chunk_index, heading_path, content_hash, embed_model, chunk_text, embedding, trust_tier, source, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            chunkId,
+            args.path,
+            ch.chunkIndex,
+            ch.headingPath,
+            hash,
+            args.embedModel,
+            ch.text,
+            vec ? vecToBlob(vec) : Buffer.alloc(0),
+            access.provenance.trust,
+            access.provenance.source,
+            ts,
+          );
+          db.prepare(
+            "INSERT INTO chunks_fts (chunk_id, note_path, heading_path, chunk_text) VALUES (?, ?, ?, ?)",
+          ).run(chunkId, args.path, ch.headingPath, ch.text);
+        });
+        if (firstVec) {
+          db.prepare(
+            "INSERT OR REPLACE INTO embeddings (note_path, content_hash, embed_model, embedding, updated_at) VALUES (?, ?, ?, ?, ?)",
+          ).run(args.path, hash, args.embedModel, vecToBlob(firstVec), ts);
+        }
+      })();
       return { indexed: true };
     } finally {
       db.close();
@@ -310,12 +553,64 @@ export function registerAIHandlers() {
       const db = openDb(args.vault);
       const notes = collectNotes(args.vault);
       const live = new Set(notes.map((n) => n.path));
-      const rows = db.prepare("SELECT note_path FROM embeddings").all() as { note_path: string }[];
+      const embRows = db.prepare("SELECT note_path FROM embeddings").all() as { note_path: string }[];
+      const chunkRows = db.prepare("SELECT DISTINCT note_path FROM note_chunks").all() as { note_path: string }[];
       db.close();
-      return { indexed: rows.filter((r) => live.has(r.note_path)).length, total: notes.length };
+      const indexedSet = new Set<string>([
+        ...embRows.map((r) => r.note_path),
+        ...chunkRows.map((r) => r.note_path),
+      ]);
+      return { indexed: [...indexedSet].filter((p) => live.has(p)).length, total: notes.length };
     } catch {
       return { indexed: 0, total: 0 };
     }
+  });
+
+  ipcMain.handle("hybrid_rag_search", async (_event, args: {
+    vault: string;
+    query: string;
+    ollamaUrl?: string;
+    embedModel?: string;
+    topK?: number;
+    k?: number;
+    folder?: string;
+    mode?: "hybrid" | "keyword";
+  }) => {
+    assertAllowedVault(args.vault);
+    const limit = Math.max(1, Math.min(20, args.topK ?? args.k ?? 8));
+    let ollamaUrl = "";
+    if (args.mode !== "keyword") {
+      try {
+        ollamaUrl = validateOllamaUrl(resolveOllamaUrl(args.ollamaUrl ?? ""));
+      } catch {
+        ollamaUrl = "";
+      }
+    }
+
+    if (!args.folder && args.mode !== "keyword" && RustBridge?.rustHybridRagSearch && ollamaUrl && args.embedModel) {
+      try {
+        return await RustBridge.rustHybridRagSearch(
+          args.vault,
+          ollamaUrl,
+          args.embedModel,
+          args.query,
+          limit,
+        );
+      } catch (err) {
+        console.warn("Rust hybrid_rag_search failed, falling back to JS:", err);
+      }
+    }
+
+    return searchVaultRagChunks({
+      vaultPath: args.vault,
+      query: args.query,
+      topK: limit,
+      folder: args.folder,
+      mode: args.mode ?? "hybrid",
+      ollamaUrl: ollamaUrl || undefined,
+      embedModel: args.embedModel,
+      policy: { includeExternalIngested: true },
+    });
   });
 
   ipcMain.handle("semantic_search", async (_event, args: {
@@ -338,6 +633,26 @@ export function registerAIHandlers() {
       }
     }
 
+    // Prefer hybrid chunked retrieval when note_chunks exist
+    const hybridHits = await searchVaultRagChunks({
+      vaultPath: args.vault,
+      query: args.query,
+      topK: limit,
+      ollamaUrl,
+      embedModel: args.embedModel,
+      policy: { includeExternalIngested: true },
+    }).catch(() => []);
+    if (hybridHits.length > 0) {
+      const seen = new Set<string>();
+      const deduped: SearchResult[] = [];
+      for (const h of hybridHits) {
+        if (seen.has(h.path)) continue;
+        seen.add(h.path);
+        deduped.push({ path: h.path, title: h.title, score: h.score, snippet: h.snippet });
+      }
+      return deduped;
+    }
+
     const db = openDb(args.vault);
     try {
       const topK = limit;
@@ -355,19 +670,25 @@ export function registerAIHandlers() {
       }));
 
       scored.sort((a, b) => b.score - a.score);
-      return scored.slice(0, topK).filter((r) => r.score > 0).map((r) => {
+      const out: SearchResult[] = [];
+      for (const r of scored.slice(0, topK).filter((x) => x.score > 0)) {
         let snippet = "";
         try {
           if (r.path && !path.isAbsolute(r.path) && !hasParentSegment(r.path)) {
             const full = path.resolve(args.vault, r.path);
             if (isAllowedPath(full)) {
-              snippet = fs.readFileSync(full, "utf-8")
+              const raw = fs.readFileSync(full, "utf-8");
+              if (!evaluateNoteAccess(r.path, raw, { includeExternalIngested: true }).allowed) {
+                continue;
+              }
+              snippet = stripMarkdownStealthChannels(raw).text
                 .replace(/^---[\s\S]*?---\r?\n/, "").replace(/\s+/g, " ").trim().slice(0, 200);
             }
           }
         } catch { /* deleted since indexing */ }
-        return { path: r.path, title: path.basename(r.path).replace(/\.md$/i, ""), score: r.score, snippet };
-      });
+        out.push({ path: r.path, title: path.basename(r.path).replace(/\.md$/i, ""), score: r.score, snippet });
+      }
+      return out;
     } finally {
       db.close();
     }

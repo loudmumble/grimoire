@@ -47,6 +47,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "index_note",
   "get_index_stats",
   "semantic_search",
+  "hybrid_rag_search",
   // System, vault lifecycle, watcher, spellcheck, secrets
   "dialog:open",
   "dialog:save",
