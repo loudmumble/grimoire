@@ -20,7 +20,8 @@ import TemplatePickerHost, { openTemplatePicker } from "@/components/ui/Template
 import { transcribeAudio } from "@/lib/aiClient";
 import ReferencePane from "@/components/layout/ReferencePane";
 import { streamChat } from "@/lib/aiClient";
-import { processTemplate, type TemplateContext } from "@/lib/aiTemplates";
+import { buildGuardedTemplateMessages, type TemplateContext } from "@/lib/aiTemplates";
+import { stripRemoteMarkdownImages } from "@/lib/security";
 import { processTemplate as processNoteTemplate, localDateString } from "@/lib/templateEngine";
 import { useToast } from "@/components/ui/Toast";
 import { captureActiveSelection, type CapturedSelection } from "@/lib/activeSelection";
@@ -2074,6 +2075,7 @@ function App() {
           const context: TemplateContext = {
             selection: captured.text,
             title: note?.title,
+            filename: note?.path,
           };
           let promptTemplate: string;
           let actionName: string;
@@ -2087,15 +2089,15 @@ function App() {
             promptTemplate = "Rewrite the following text to improve clarity and flow while preserving the meaning:\n\n{{selection}}";
             actionName = "Rewriting";
           }
-          const fullPrompt = processTemplate(promptTemplate, context);
+          const guardedMessages = buildGuardedTemplateMessages(promptTemplate, context);
           const toastId = addToast(`${actionName}...`, "loading");
           (async () => {
             try {
               let result = "";
-              for await (const chunk of streamChat(state.inlineAI, [{ role: "user", content: fullPrompt }])) {
+              for await (const chunk of streamChat(state.inlineAI, guardedMessages)) {
                 result += chunk;
               }
-              captured.replace(result);
+              captured.replace(stripRemoteMarkdownImages(result));
               removeToast(toastId);
               addToast(`${actionName} complete`, "success", 2000);
             } catch (err) {
@@ -2977,18 +2979,19 @@ function App() {
             setAiPresetsSelection(null);
             const state = useStore.getState();
             const note = state.notes.find((n) => n.id === (state.activeTabId ?? state.activeNoteId));
-            const fullPrompt = processTemplate(preset.prompt, {
+            const guardedMessages = buildGuardedTemplateMessages(preset.prompt, {
               selection: captured.text,
               title: note?.title,
+              filename: note?.path,
             });
             const toastId = addToast(`Running ${preset.name}...`, "loading");
             (async () => {
               try {
                 let result = "";
-                for await (const chunk of streamChat(state.inlineAI, [{ role: "user", content: fullPrompt }])) {
+                for await (const chunk of streamChat(state.inlineAI, guardedMessages)) {
                   result += chunk;
                 }
-                captured.replace(result);
+                captured.replace(stripRemoteMarkdownImages(result));
                 removeToast(toastId);
                 addToast(`${preset.name} complete`, "success", 2000);
               } catch (err) {

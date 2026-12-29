@@ -1,7 +1,8 @@
 import { Sparkles, Expand, PenLine, Wand2, SpellCheck, Hash, MessageSquarePlus } from "lucide-react";
 import type { MenuItemDef } from "@/components/ContextMenu";
-import { streamChat, type AIRoleConfig } from "@/lib/aiClient";
-import { processTemplate } from "@/lib/aiTemplates";
+import { streamChat, type AIRoleConfig, type ChatMessage } from "@/lib/aiClient";
+import { buildGuardedTemplateMessages } from "@/lib/aiTemplates";
+import { stripRemoteMarkdownImages } from "@/lib/security";
 import { appPrompt } from "@/components/ui/AppDialog";
 
 const ICON_SIZE = 14;
@@ -30,7 +31,7 @@ async function runAIAction(
   label: string,
   adapter: EditorAIAdapter,
   inlineAI: AIRoleConfig,
-  buildPrompt: (text: string, hasSelection: boolean) => string,
+  buildMessages: (text: string, hasSelection: boolean) => ChatMessage[],
   mode: "replace-or-insert" | "append-after",
   addToast?: EditorAIMenuOptions["addToast"],
   removeToast?: EditorAIMenuOptions["removeToast"],
@@ -39,17 +40,17 @@ async function runAIAction(
   if (!captured) return;
 
   const targetText = captured.hasSelection ? captured.selectionText : captured.fallbackText;
-  const prompt = buildPrompt(targetText, captured.hasSelection);
-  if (!prompt.trim()) return;
+  const messages = buildMessages(targetText, captured.hasSelection);
+  if (messages.length === 0) return;
 
   const toastId = addToast?.(`Running ${label}…`, "loading");
   try {
     let result = "";
-    for await (const chunk of streamChat(inlineAI, [{ role: "user", content: prompt }])) {
+    for await (const chunk of streamChat(inlineAI, messages)) {
       result += chunk;
     }
     if (toastId !== undefined) removeToast?.(toastId);
-    const trimmed = result.trim();
+    const trimmed = stripRemoteMarkdownImages(result.trim());
     if (!trimmed) {
       addToast?.(`${label} returned empty output.`, "info", 2500);
       return;
@@ -93,24 +94,20 @@ export function buildEditorAISubmenu(
         );
         if (!instruction?.trim()) return;
         const targetText = captured.hasSelection ? captured.selectionText : captured.fallbackText;
-        const processed = processTemplate(instruction.trim(), {
+        const messages = buildGuardedTemplateMessages(instruction.trim(), {
           selection: targetText,
           title: noteTitle,
           content: noteContent,
           filename: noteFilename,
         });
-        const fullPrompt =
-          instruction.includes("{{selection}}") || instruction.includes("{{content}}") || !targetText.trim()
-            ? processed
-            : `${processed}\n\n${targetText}`;
         const toastId = addToast?.("Running custom AI prompt…", "loading");
         try {
           let result = "";
-          for await (const chunk of streamChat(inlineAI, [{ role: "user", content: fullPrompt }])) {
+          for await (const chunk of streamChat(inlineAI, messages)) {
             result += chunk;
           }
           if (toastId !== undefined) removeToast?.(toastId);
-          const trimmed = result.trim();
+          const trimmed = stripRemoteMarkdownImages(result.trim());
           if (!trimmed) {
             addToast?.("AI returned empty output.", "info", 2500);
             return;
@@ -137,7 +134,12 @@ export function buildEditorAISubmenu(
           "Summarize",
           adapter,
           inlineAI,
-          (text) => `Summarize the following text concisely:\n\n${text}`,
+          (text) =>
+            buildGuardedTemplateMessages("Summarize the following text concisely:\n\n{{selection}}", {
+              selection: text,
+              title: noteTitle,
+              filename: noteFilename,
+            }),
           "replace-or-insert",
           addToast,
           removeToast,
@@ -151,7 +153,12 @@ export function buildEditorAISubmenu(
           "Expand",
           adapter,
           inlineAI,
-          (text) => `Expand and elaborate on the following text while keeping the same style:\n\n${text}`,
+          (text) =>
+            buildGuardedTemplateMessages("Expand and elaborate on the following text while keeping the same style:\n\n{{selection}}", {
+              selection: text,
+              title: noteTitle,
+              filename: noteFilename,
+            }),
           "replace-or-insert",
           addToast,
           removeToast,
@@ -165,7 +172,12 @@ export function buildEditorAISubmenu(
           "Rewrite",
           adapter,
           inlineAI,
-          (text) => `Rewrite the following text to improve clarity and flow while preserving the meaning:\n\n${text}`,
+          (text) =>
+            buildGuardedTemplateMessages("Rewrite the following text to improve clarity and flow while preserving the meaning:\n\n{{selection}}", {
+              selection: text,
+              title: noteTitle,
+              filename: noteFilename,
+            }),
           "replace-or-insert",
           addToast,
           removeToast,
@@ -180,7 +192,14 @@ export function buildEditorAISubmenu(
           adapter,
           inlineAI,
           (text) =>
-            `Fix any grammar, spelling, and punctuation mistakes in the following text while preserving its meaning and Markdown formatting. Return only the corrected text:\n\n${text}`,
+            buildGuardedTemplateMessages(
+              "Fix any grammar, spelling, and punctuation mistakes in the following text while preserving its meaning and Markdown formatting. Return only the corrected text:\n\n{{selection}}",
+              {
+                selection: text,
+                title: noteTitle,
+                filename: noteFilename,
+              },
+            ),
           "replace-or-insert",
           addToast,
           removeToast,
@@ -195,7 +214,14 @@ export function buildEditorAISubmenu(
           adapter,
           inlineAI,
           (text) =>
-            `Suggest 3 to 5 concise lowercase Markdown #tags for the following text. Return only the space-separated #tags:\n\n${text}`,
+            buildGuardedTemplateMessages(
+              "Suggest 3 to 5 concise lowercase Markdown #tags for the following text. Return only the space-separated #tags:\n\n{{selection}}",
+              {
+                selection: text,
+                title: noteTitle,
+                filename: noteFilename,
+              },
+            ),
           "append-after",
           addToast,
           removeToast,
@@ -214,19 +240,13 @@ export function buildEditorAISubmenu(
             preset.name,
             adapter,
             inlineAI,
-            (text) => {
-              const rendered = processTemplate(preset.prompt, {
+            (text) =>
+              buildGuardedTemplateMessages(preset.prompt, {
                 selection: text,
                 title: noteTitle,
                 content: noteContent,
                 filename: noteFilename,
-              });
-              const usesVar =
-                preset.prompt.includes("{{selection}}") ||
-                preset.prompt.includes("{{content}}") ||
-                (text.length > 0 && rendered.includes(text));
-              return usesVar || !text.trim() ? rendered : `${rendered}\n\n${text}`;
-            },
+              }),
             "replace-or-insert",
             addToast,
             removeToast,

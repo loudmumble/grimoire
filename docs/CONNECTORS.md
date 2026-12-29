@@ -41,6 +41,15 @@ All connectors are **opt-in** (disabled by default) and configured in **Settings
 
 ## 3. Agentic Tools (Claude Code, Claude Desktop, Antigravity & Grokbot)
 
+### Security Defaults & Prompt-Injection Defense
+Every MCP & Agent Bridge response enforces defense-in-depth by default:
+- **Randomized-nonce XML encapsulation:** Returned note bodies, search snippets, tasks, RAG chunks, and daily notes are wrapped in per-call randomized `<grimoire_note_data_*>` tags with an explicit untrusted-data preamble and MCP `initialize` server instructions.
+- **Stealth-channel stripping (read-only projection):** Invisible Unicode tag blocks (`U+E0000–U+E007F`), BiDi overrides, zero-width characters, HTML comments (`<!-- ... -->`), hidden HTML/CSS blocks, and long hidden link titles are stripped before reaching the LLM — without modifying files on disk.
+- **Secret redaction:** API keys, PEM private keys, Bearer headers, DB connection strings, and runtime secrets are masked before leaving Grimoire.
+- **Deterministic vault scoping:** Notes with frontmatter `ai: false` or tags `#no-ai` / `#private` are always excluded. Externally ingested connector notes (`Mail/`, `Plaud/`, `Inbox/`, or frontmatter `source:`) are excluded from MCP by default unless explicitly opted in (`--include-ingested` or **Settings → Connectors & Agents → Include External Connector Notes**).
+- **Read-only by default + sandboxed writes:** Passing `--allow-write` (or enabling **Allow Agent Writes**) restricts `write_note` and `append_to_note` to `Agent-Drafts/` (plus `daily/` for `create_daily_note`) unless `--write-folder <dir>` or `--allow-unrestricted-writes` is explicitly set.
+- **Hybrid Note RAG (`rag_search`):** Exposes chunked SQLite FTS5 BM25 + semantic vector RRF search so external agents retrieve only targeted, sanitized chunks instead of dumping full notes.
+
 ### Stdio MCP Server (Claude Code, Claude Desktop, Antigravity)
 First build Electron main process once (`npm run build:electron`), then use the one-click copy buttons in **Settings → Connectors & Agents → Agentic Tools Bridge**:
 
@@ -49,7 +58,7 @@ First build Electron main process once (`npm run build:electron`), then use the 
   claude mcp add grimoire -- node scripts/grimoire-mcp.mjs --vault "/path/to/your/vault"
   ```
 - **Claude Desktop / Antigravity:** Paste the copied `mcpServers` JSON snippet.
-- Pass `--allow-write` only if you want external agents to create/append notes (read-only by default).
+- **Optional flags:** `--allow-write`, `--write-folder <dir>`, `--allow-unrestricted-writes`, `--include-ingested`, `--allow-folder <dir>`, `--exclude-folder <dir>`, `--no-redact`, `--raw`.
 
 ### Loopback HTTP MCP & OpenAPI 3.1 Bridge (Grokbot & Custom Agents)
 1. Toggle **Enable Local Agent Bridge** (`127.0.0.1:27126`, Bearer token auth).

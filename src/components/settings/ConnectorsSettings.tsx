@@ -69,6 +69,11 @@ export default function ConnectorsSettings() {
     agentBridgeEnabled, setAgentBridgeEnabled,
     agentBridgePort, setAgentBridgePort,
     agentBridgeAllowWrite, setAgentBridgeAllowWrite,
+    agentBridgeIncludeExternalIngested, setAgentBridgeIncludeExternalIngested,
+    agentBridgeAllowUnrestrictedWrites, setAgentBridgeAllowUnrestrictedWrites,
+    agentBridgeWriteFolder, setAgentBridgeWriteFolder,
+    agentBridgeRedactSecrets, setAgentBridgeRedactSecrets,
+    agentBridgeEncapsulateOutput, setAgentBridgeEncapsulateOutput,
   } = useStore(useShallow((s) => ({
     vaultPath: s.vaultPath,
     transcribeAI: s.transcribeAI,
@@ -88,6 +93,16 @@ export default function ConnectorsSettings() {
     agentBridgeEnabled: s.agentBridgeEnabled, setAgentBridgeEnabled: s.setAgentBridgeEnabled,
     agentBridgePort: s.agentBridgePort, setAgentBridgePort: s.setAgentBridgePort,
     agentBridgeAllowWrite: s.agentBridgeAllowWrite, setAgentBridgeAllowWrite: s.setAgentBridgeAllowWrite,
+    agentBridgeIncludeExternalIngested: s.agentBridgeIncludeExternalIngested,
+    setAgentBridgeIncludeExternalIngested: s.setAgentBridgeIncludeExternalIngested,
+    agentBridgeAllowUnrestrictedWrites: s.agentBridgeAllowUnrestrictedWrites,
+    setAgentBridgeAllowUnrestrictedWrites: s.setAgentBridgeAllowUnrestrictedWrites,
+    agentBridgeWriteFolder: s.agentBridgeWriteFolder,
+    setAgentBridgeWriteFolder: s.setAgentBridgeWriteFolder,
+    agentBridgeRedactSecrets: s.agentBridgeRedactSecrets,
+    setAgentBridgeRedactSecrets: s.setAgentBridgeRedactSecrets,
+    agentBridgeEncapsulateOutput: s.agentBridgeEncapsulateOutput,
+    setAgentBridgeEncapsulateOutput: s.setAgentBridgeEncapsulateOutput,
   })));
 
   const isDesktop = getBridge().platform === "electron";
@@ -837,9 +852,55 @@ export default function ConnectorsSettings() {
 
       <SettingRow
         label="Allow Agent Writes (Read-Only by Default)"
-        description="Off by default: external agents can search & read notes only. Enable to allow write_note / append_to_note / create_daily_note."
+        description="Off by default: external agents can search & read notes only. When enabled, writes are sandboxed to the staging folder below unless unrestricted writes are enabled."
       >
         <Toggle value={agentBridgeAllowWrite} onChange={setAgentBridgeAllowWrite} />
+      </SettingRow>
+
+      {agentBridgeAllowWrite && (
+        <>
+          <SettingRow
+            label="Agent Write Sandbox Folder"
+            description="When writes are enabled, write_note / append_to_note are restricted to this folder (plus daily/ for daily notes)."
+          >
+            <input
+              type="text"
+              value={agentBridgeWriteFolder}
+              disabled={agentBridgeAllowUnrestrictedWrites}
+              onChange={(e) => setAgentBridgeWriteFolder(e.target.value)}
+              placeholder="Agent-Drafts"
+              style={{ ...inputStyle, width: 180, opacity: agentBridgeAllowUnrestrictedWrites ? 0.5 : 1 }}
+            />
+          </SettingRow>
+
+          <SettingRow
+            label="Allow Unrestricted Full-Vault Writes"
+            description="Caution: lets external agents overwrite any note outside .grimoire/. Leave off to confine writes to the sandbox folder."
+          >
+            <Toggle value={agentBridgeAllowUnrestrictedWrites} onChange={setAgentBridgeAllowUnrestrictedWrites} />
+          </SettingRow>
+        </>
+      )}
+
+      <SettingRow
+        label="Include External Connector Notes in MCP"
+        description="Off by default: excludes Mail/, Plaud/, Inbox/, and notes with connector source: frontmatter to block indirect prompt injection from external senders."
+      >
+        <Toggle value={agentBridgeIncludeExternalIngested} onChange={setAgentBridgeIncludeExternalIngested} />
+      </SettingRow>
+
+      <SettingRow
+        label="Nonce-Encapsulate & Strip Stealth Channels"
+        description="On by default: wraps note data in per-call randomized XML tags and strips invisible Unicode tags, BiDi overrides, HTML comments, and hidden HTML."
+      >
+        <Toggle value={agentBridgeEncapsulateOutput} onChange={setAgentBridgeEncapsulateOutput} />
+      </SettingRow>
+
+      <SettingRow
+        label="Redact Secrets from Agent Output"
+        description="On by default: masks API keys, private keys, tokens, and credentials before returning note text to external agents."
+      >
+        <Toggle value={agentBridgeRedactSecrets} onChange={setAgentBridgeRedactSecrets} />
       </SettingRow>
 
       <SettingRow label="Agent Bridge Port" description="Loopback port for HTTP MCP & OpenAPI (default 27126).">
@@ -860,12 +921,22 @@ export default function ConnectorsSettings() {
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
           <button
             style={btnStyle}
-            onClick={() =>
+            onClick={() => {
+              const extraFlags = [
+                ...(agentBridgeAllowWrite ? ["--allow-write"] : []),
+                ...(agentBridgeAllowWrite && agentBridgeAllowUnrestrictedWrites ? ["--allow-unrestricted-writes"] : []),
+                ...(agentBridgeAllowWrite && !agentBridgeAllowUnrestrictedWrites && agentBridgeWriteFolder.trim() && agentBridgeWriteFolder.trim() !== "Agent-Drafts"
+                  ? [`--write-folder "${agentBridgeWriteFolder.trim()}"`]
+                  : []),
+                ...(agentBridgeIncludeExternalIngested ? ["--include-ingested"] : []),
+                ...(!agentBridgeEncapsulateOutput ? ["--raw"] : []),
+                ...(!agentBridgeRedactSecrets ? ["--no-redact"] : []),
+              ];
               copyText(
                 "claude-code",
-                `claude mcp add grimoire -- node scripts/grimoire-mcp.mjs --vault "${vaultPath || "/path/to/vault"}"${agentBridgeAllowWrite ? " --allow-write" : ""}`,
-              )
-            }
+                `claude mcp add grimoire -- node scripts/grimoire-mcp.mjs --vault "${vaultPath || "/path/to/vault"}"${extraFlags.length ? " " + extraFlags.join(" ") : ""}`,
+              );
+            }}
           >
             {copiedKey === "claude-code" ? <Check size={12} color="var(--green)" /> : <Copy size={12} />} Claude Code
           </button>
@@ -884,6 +955,13 @@ export default function ConnectorsSettings() {
                           "--vault",
                           vaultPath || "/path/to/vault",
                           ...(agentBridgeAllowWrite ? ["--allow-write"] : []),
+                          ...(agentBridgeAllowWrite && agentBridgeAllowUnrestrictedWrites ? ["--allow-unrestricted-writes"] : []),
+                          ...(agentBridgeAllowWrite && !agentBridgeAllowUnrestrictedWrites && agentBridgeWriteFolder.trim() && agentBridgeWriteFolder.trim() !== "Agent-Drafts"
+                            ? ["--write-folder", agentBridgeWriteFolder.trim()]
+                            : []),
+                          ...(agentBridgeIncludeExternalIngested ? ["--include-ingested"] : []),
+                          ...(!agentBridgeEncapsulateOutput ? ["--raw"] : []),
+                          ...(!agentBridgeRedactSecrets ? ["--no-redact"] : []),
                         ],
                       },
                     },

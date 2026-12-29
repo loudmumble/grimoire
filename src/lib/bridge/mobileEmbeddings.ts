@@ -10,6 +10,14 @@
  * the Capacitor Filesystem instead of SQLite.
  */
 import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
+import {
+  chunkMarkdownNote,
+  evaluateNoteAccess,
+  fuseHybridScores,
+  stripMarkdownStealthChannels,
+  type NoteTrustTier,
+  type RankedChunkCandidate,
+} from "@/lib/security";
 
 const INDEX_FILE = ".grimoire/embeddings.json";
 const MAX_EMBED_CHARS = 8000;
@@ -209,6 +217,11 @@ export async function indexVault(args: Record<string, unknown>): Promise<number>
       delete index.entries[note.path];
       continue;
     }
+    const access = evaluateNoteAccess(note.path, content, { includeExternalIngested: true });
+    if (!access.allowed) {
+      delete index.entries[note.path];
+      continue;
+    }
     const hash = await contentHash(content);
     const existing = reusable[note.path];
     if (existing && existing.hash === hash && existing.vector.length > 0) {
@@ -216,7 +229,8 @@ export async function indexVault(args: Record<string, unknown>): Promise<number>
       continue;
     }
     try {
-      const vector = await fetchEmbedding(ollamaUrl, embedModel, content);
+      const sanitized = stripMarkdownStealthChannels(content).text;
+      const vector = await fetchEmbedding(ollamaUrl, embedModel, sanitized);
       if (vector.length === 0) continue;
       index.entries[note.path] = { hash, vector };
       indexed++;
@@ -274,17 +288,126 @@ export async function semanticSearch(args: Record<string, unknown>): Promise<{
     .filter((r) => r.score > 0);
   scored.sort((a, b) => b.score - a.score);
 
-  const top = scored.slice(0, topK);
-  const results = await Promise.all(
-    top.map(async (r) => {
-      let snippet = "";
-      try {
-        const raw = await readNoteContent(joinPath(vault, r.path));
-        snippet = raw.replace(/^---[\s\S]*?---\r?\n/, "").replace(/\s+/g, " ").trim().slice(0, 200);
-      } catch { /* deleted since indexing */ }
-      const base = r.path.split("/").pop() ?? r.path;
-      return { path: r.path, title: base.replace(/\.md$/i, ""), score: r.score, snippet };
-    }),
-  );
+  const top = scored.slice(0, topK * 2);
+  const results: { path: string; title: string; score: number; snippet: string }[] = [];
+  for (const r of top) {
+    if (results.length >= topK) break;
+    let snippet = "";
+    try {
+      const raw = await readNoteContent(joinPath(vault, r.path));
+      if (!evaluateNoteAccess(r.path, raw, { includeExternalIngested: true }).allowed) continue;
+      snippet = stripMarkdownStealthChannels(raw).text
+        .replace(/^---[\s\S]*?---\r?\n/, "").replace(/\s+/g, " ").trim().slice(0, 200);
+    } catch { /* deleted since indexing */ }
+    const base = r.path.split("/").pop() ?? r.path;
+    results.push({ path: r.path, title: base.replace(/\.md$/i, ""), score: r.score, snippet });
+  }
   return results;
+}
+
+/**
+ * hybrid_rag_search: combines on-device semantic scores with heading-aware
+ * chunk lexical scoring via Reciprocal Rank Fusion, respecting vaultPolicy.
+ */
+export async function hybridRagSearch(args: Record<string, unknown>): Promise<{
+  path: string;
+  title: string;
+  chunkIndex: number;
+  headingPath: string;
+  score: number;
+  snippet: string;
+  chunkText: string;
+  trust: NoteTrustTier;
+  source: string;
+}[]> {
+  const vault = args.vault as string;
+  const query = ((args.query as string) ?? "").trim();
+  const ollamaUrl = (args.ollamaUrl as string) ?? "";
+  const embedModel = (args.embedModel as string) ?? "";
+  const topK = Math.max(1, Math.min(20, Number(args.topK ?? args.k) || 8));
+  if (!vault || !query) return [];
+
+  const terms = [...new Set(query.toLowerCase().match(/[a-z0-9_]{2,}/g) ?? [])].slice(0, 16);
+  const semHits = ollamaUrl && embedModel
+    ? await semanticSearch({ vault, query, ollamaUrl, embedModel, topK: topK * 2 }).catch(() => [])
+    : [];
+
+  const vectorCandidates: RankedChunkCandidate[] = [];
+  const lexicalScored: Array<{ cand: RankedChunkCandidate; score: number }> = [];
+
+  for (const hit of semHits) {
+    let raw = "";
+    try {
+      raw = await readNoteContent(joinPath(vault, hit.path));
+    } catch {
+      continue;
+    }
+    const access = evaluateNoteAccess(hit.path, raw, { includeExternalIngested: true });
+    if (!access.allowed) continue;
+    const chunks = chunkMarkdownNote(raw, { title: hit.title, sanitize: true });
+    if (chunks.length === 0) continue;
+
+    // Pick best-matching chunk(s) within this semantically ranked note
+    let bestChunk = chunks[0];
+    let bestLex = -1;
+    for (const ch of chunks) {
+      const hay = `${ch.headingPath}\n${ch.text}`.toLowerCase();
+      let lex = 0;
+      for (const t of terms) {
+        if (hay.includes(t)) lex += 2;
+        if (ch.headingPath.toLowerCase().includes(t)) lex += 2;
+      }
+      if (lex > bestLex) {
+        bestLex = lex;
+        bestChunk = ch;
+      }
+      if (lex > 0) {
+        lexicalScored.push({
+          score: lex,
+          cand: {
+            chunkId: `${hit.path}#${ch.chunkIndex}`,
+            notePath: hit.path,
+            chunkIndex: ch.chunkIndex,
+            headingPath: ch.headingPath,
+            text: ch.text,
+            trust: access.provenance.trust,
+            source: access.provenance.source,
+          },
+        });
+      }
+    }
+
+    vectorCandidates.push({
+      chunkId: `${hit.path}#${bestChunk.chunkIndex}`,
+      notePath: hit.path,
+      chunkIndex: bestChunk.chunkIndex,
+      headingPath: bestChunk.headingPath,
+      text: bestChunk.text,
+      trust: access.provenance.trust,
+      source: access.provenance.source,
+      rawScore: hit.score,
+    });
+  }
+
+  lexicalScored.sort((a, b) => b.score - a.score);
+  const fused = fuseHybridScores(
+    vectorCandidates,
+    lexicalScored.map((x) => x.cand),
+    { topK, maxChunksPerNote: 2 },
+  );
+
+  return fused.map((f) => {
+    const base = f.notePath.split("/").pop() ?? f.notePath;
+    return {
+      path: f.notePath,
+      title: base.replace(/\.md$/i, ""),
+      chunkIndex: f.chunkIndex,
+      headingPath: f.headingPath,
+      score: Number(f.score.toFixed(4)),
+      snippet: f.text.replace(/\s+/g, " ").trim().slice(0, 220),
+      chunkText: f.text,
+      trust: (f.trust as NoteTrustTier) ?? "local-authored",
+      source: f.source ?? "local",
+    };
+  });
 }

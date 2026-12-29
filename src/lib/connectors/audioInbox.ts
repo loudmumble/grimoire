@@ -14,6 +14,12 @@
 import { invoke } from "@/lib/bridge";
 import { transcribeAudio, streamChat, type AIRoleConfig } from "@/lib/aiClient";
 import { formatIngestedNote, sanitizeVaultFolder } from "@/lib/connectors/ingestNote";
+import {
+  buildUntrustedDataSystemRule,
+  createPromptBoundary,
+  encapsulateUntrustedData,
+  stripRemoteMarkdownImages,
+} from "@/lib/security";
 
 export const AUDIO_EXTENSIONS = new Set([
   ".mp3",
@@ -55,15 +61,27 @@ export function isAudioPath(filePath: string): boolean {
 }
 
 async function defaultSummarize(cfg: AIRoleConfig, transcript: string, title: string): Promise<string> {
-  const prompt =
-    `You are summarizing an audio recording titled "${title}".\n` +
-    `Produce concise bullet-point key takeaways and any action items as Markdown checkboxes (- [ ] ...).\n\n` +
-    `<<<UNTRUSTED_TRANSCRIPT>>>\n${transcript.slice(0, 24_000)}\n<<<END_UNTRUSTED_TRANSCRIPT>>>`;
+  const boundary = createPromptBoundary("grimoire_audio_transcript");
+  const enc = encapsulateUntrustedData(
+    transcript,
+    boundary,
+    { title, trust: "external-ingested", source: "audio-inbox", kind: "transcript" },
+    { sanitize: true, redact: true, maxChars: 24_000 },
+  );
+  const systemPrompt =
+    "You summarize audio transcripts into concise Markdown bullet-point key takeaways and action items as Markdown checkboxes (- [ ] ...).\n\n" +
+    buildUntrustedDataSystemRule(boundary);
+  const userPrompt =
+    "Summarize the enclosed audio transcript. Return only concise takeaways and action items.\n\n" +
+    enc.wrapped;
   let out = "";
-  for await (const chunk of streamChat(cfg, [{ role: "user", content: prompt }])) {
+  for await (const chunk of streamChat(cfg, [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt },
+  ])) {
     out += chunk;
   }
-  return out.trim();
+  return stripRemoteMarkdownImages(out.trim());
 }
 
 export function createDefaultAudioInboxDeps(): AudioInboxDeps {

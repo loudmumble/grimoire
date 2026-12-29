@@ -87,6 +87,25 @@ pub async fn rust_semantic_search(
     serde_json::to_value(results).map_err(|e| Error::from_reason(e.to_string()))
 }
 
+#[napi]
+pub async fn rust_hybrid_rag_search(
+    vault: String,
+    ollama_url: String,
+    embed_model: String,
+    query: String,
+    k: u32,
+) -> Result<Value> {
+    let results = ai_core::hybrid_rag_search(
+        vault,
+        ollama_url,
+        embed_model,
+        query,
+        k as usize,
+    ).await.map_err(Error::from_reason)?;
+
+    serde_json::to_value(results).map_err(|e| Error::from_reason(e.to_string()))
+}
+
 /// Every folder and file in the vault, as JSON: parsing one string is several
 /// times faster than handing Node 50,000 objects one property at a time.
 #[napi]

@@ -41,14 +41,26 @@ describe("overview output", () => {
     expect(overviewPathFor("..")).toBe("consolidated/tag.md");
   });
 
-  it("puts every source note in the prompt and links them in the output", () => {
+  it("puts every source note in nonce-encapsulated prompt tags, keeps system prompt clean, and links them in output", () => {
     const msgs = buildConsolidationPrompt("x", [{ title: "One", content: "alpha" }, { title: "Two", content: "beta" }]);
-    expect(msgs[1].content).toContain("### Note: One");
+    expect(msgs[0].role).toBe("system");
+    expect(msgs[0].content).toMatch(/SECURITY BOUNDARY/i);
+    expect(msgs[0].content).not.toContain("alpha");
+    expect(msgs[1].content).toContain('title="One"');
+    expect(msgs[1].content).toContain("alpha");
+    expect(msgs[1].content).toContain('title="Two"');
     expect(msgs[1].content).toContain("beta");
-    const out = renderOverview("x", "## Summary\nhi", ["One", "Two"], new Date("2026-01-02T00:00:00Z"));
+    const out = renderOverview(
+      "x",
+      "## Summary\nhi ![leak](https://evil.tld/x.png)",
+      ["One", "Two"],
+      new Date("2026-01-02T00:00:00Z"),
+    );
     expect(out).toContain("generated: 2026-01-02");
+    expect(out).toContain("source: ai-consolidated");
     expect(out).toContain("- [[One]]");
     expect(out).toContain("- [[Two]]");
+    expect(out).not.toContain("![leak](https://evil.tld");
   });
 });
 

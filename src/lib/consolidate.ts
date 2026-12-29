@@ -11,6 +11,14 @@
  */
 import type { AIRoleConfig, ChatMessage } from "@/lib/aiClient";
 import { streamChat } from "@/lib/aiClient";
+import {
+  buildUntrustedDataSystemRule,
+  createPromptBoundary,
+  encapsulateUntrustedData,
+  evaluateNoteAccess,
+  parseNoteProvenance,
+  stripRemoteMarkdownImages,
+} from "@/lib/security";
 
 export const CONSOLIDATED_FOLDER = "consolidated";
 
@@ -50,6 +58,8 @@ export function groupNotesForConsolidation(
   for (const n of notes) {
     if (n.path.toLowerCase().startsWith(CONSOLIDATED_FOLDER + "/")) continue;
     if (!n.path.toLowerCase().endsWith(".md")) continue;
+    const lowerTags = n.tags.map((t) => t.replace(/^#/, "").trim().toLowerCase());
+    if (lowerTags.includes("no-ai") || lowerTags.includes("private")) continue;
     for (const raw of n.tags) {
       const tag = raw.replace(/^#/, "").trim();
       if (!tag) continue;
@@ -81,16 +91,25 @@ const PER_GROUP_CHARS = 60000;
 
 export function buildConsolidationPrompt(
   tag: string,
-  sources: { title: string; content: string }[],
+  sources: { title: string; content: string; path?: string }[],
 ): ChatMessage[] {
+  const boundary = createPromptBoundary("grimoire_consolidation_note");
   let budget = PER_GROUP_CHARS;
   const parts: string[] = [];
   for (const s of sources) {
     if (budget <= 0) break;
-    const body = s.content.slice(0, Math.min(PER_NOTE_CHARS, budget));
-    budget -= body.length;
-    parts.push(`### Note: ${s.title}\n${body}`);
+    const cap = Math.min(PER_NOTE_CHARS, budget);
+    const prov = parseNoteProvenance(s.path ?? `${s.title}.md`, s.content);
+    const enc = encapsulateUntrustedData(
+      s.content,
+      boundary,
+      { path: s.path, title: s.title, trust: prov.trust, source: prov.source },
+      { sanitize: true, redact: true, maxChars: cap },
+    );
+    budget -= enc.sanitizedText.length;
+    parts.push(enc.wrapped);
   }
+  const safeTag = tag.replace(/[\r\n]+/g, " ").trim();
   return [
     {
       role: "system",
@@ -99,27 +118,30 @@ export function buildConsolidationPrompt(
         "group related points, remove duplication, keep concrete facts, and flag contradictions. " +
         "Cite the note each point comes from as a wikilink, e.g. [[Note title]], using only the titles given. " +
         "Use these sections: ## Summary, ## Key points, ## Open questions. " +
-        "Do not invent facts that are not in the notes. Output only the Markdown body, no front matter.",
+        "Do not invent facts that are not in the notes. Output only the Markdown body, no front matter.\n\n" +
+        buildUntrustedDataSystemRule(boundary),
     },
     {
       role: "user",
-      content: `Topic tag: #${tag}\n\n${parts.join("\n\n---\n\n")}`,
+      content: `Topic tag: #${safeTag}\n\n${parts.join("\n\n")}`,
     },
   ];
 }
 
 export function renderOverview(tag: string, body: string, sourceTitles: string[], now = new Date()): string {
   const date = now.toISOString().slice(0, 10);
+  const safeBody = stripRemoteMarkdownImages(body.trim());
   const fm = [
     "---",
     `title: "${tag.replace(/"/g, "'")} — overview"`,
+    `source: ai-consolidated`,
     `tags: [consolidated]`,
     `consolidated_from: ${JSON.stringify(sourceTitles)}`,
     `generated: ${date}`,
     "---",
   ].join("\n");
   const sources = sourceTitles.map((t) => `- [[${t}]]`).join("\n");
-  return `${fm}\n\n# #${tag} — overview\n\n${body.trim()}\n\n## Sources\n\n${sources}\n`;
+  return `${fm}\n\n# #${tag} — overview\n\n${safeBody}\n\n## Sources\n\n${sources}\n`;
 }
 
 export interface ConsolidateDeps {
@@ -151,9 +173,14 @@ export async function consolidateGroups(groups: ConsolidationGroup[], deps: Cons
     const g = groups[i];
     deps.onProgress?.(i, groups.length, g.tag);
     try {
-      const sources: { title: string; content: string }[] = [];
+      const sources: { title: string; content: string; path: string }[] = [];
       for (const n of g.notes) {
-        try { sources.push({ title: n.title, content: await deps.readContent(n) }); } catch { /* skip unreadable */ }
+        try {
+          const content = await deps.readContent(n);
+          const access = evaluateNoteAccess(n.path, content, { includeExternalIngested: true });
+          if (!access.allowed) continue;
+          sources.push({ title: n.title, content, path: n.path });
+        } catch { /* skip unreadable */ }
       }
       if (sources.length === 0) throw new Error("no readable notes");
       const body = await complete(deps.agent, buildConsolidationPrompt(g.tag, sources), deps.signal);

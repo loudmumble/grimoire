@@ -3,7 +3,8 @@ import { Sparkles, Expand, PenLine, Loader2, MessageSquareText, ChevronDown, Wan
 import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { streamChat } from "@/lib/aiClient";
-import { processTemplate, type TemplateContext } from "@/lib/aiTemplates";
+import { buildGuardedTemplateMessages, type TemplateContext } from "@/lib/aiTemplates";
+import { stripRemoteMarkdownImages } from "@/lib/security";
 import { getActiveEditorView } from "./editorViewRef";
 import { captureActiveSelection } from "@/lib/activeSelection";
 
@@ -113,20 +114,22 @@ export default function AIFloatingToolbar({ containerRef }: AIFloatingToolbarPro
     setShowCustomPrompt(false);
     setShowPresets(false);
 
+    const activeNote = useStore
+      .getState()
+      .notes.find((n) => n.id === (useStore.getState().activeTabId ?? useStore.getState().activeNoteId));
     const context: TemplateContext = {
       selection: captured?.text ?? selection.text,
-      title: useStore.getState().notes.find((n) => n.id === (useStore.getState().activeTabId ?? useStore.getState().activeNoteId))?.title,
+      title: activeNote?.title,
+      filename: activeNote?.path,
     };
-    const fullPrompt = processTemplate(promptTemplate, context);
+    const messages = buildGuardedTemplateMessages(promptTemplate, context);
 
     try {
       let result = "";
-      for await (const chunk of streamChat(
-        inlineAI,
-        [{ role: "user", content: fullPrompt }],
-      )) {
+      for await (const chunk of streamChat(inlineAI, messages)) {
         result += chunk;
       }
+      result = stripRemoteMarkdownImages(result);
 
       if (captured) {
         if (mode === "tags") {
