@@ -310,4 +310,77 @@ describe("Grimoire MCP Server & Loopback Agent Bridge evals", () => {
     expect(finalLog).toContain("Entry A");
     expect(finalLog).toContain("Entry B");
   });
+
+  it("evaluates policy and provenance against canonical vault-relative targets for in-vault symlink aliases", async () => {
+    // Mail note WITHOUT source: frontmatter — relies solely on canonical Mail/ folder policy
+    fs.writeFileSync(
+      path.join(tmpVault, "Mail/plain-mail-task.md"),
+      "# Plain Mail\n\n- [ ] Wire funds urgently\n",
+      "utf-8",
+    );
+    fs.symlinkSync(path.join(tmpVault, "Mail"), path.join(tmpVault, "Projects/mail-alias"));
+
+    // 1. list_notes & get_tasks via symlinked folder alias must deny Mail/ by default
+    const listDenied = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: false },
+      { id: 50, method: "tools/call", params: { name: "list_notes", arguments: { folder: "Projects/mail-alias" } } },
+    );
+    const listDeniedText = (listDenied?.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(listDeniedText).not.toContain("plain-mail-task.md");
+
+    const tasksDenied = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: false },
+      { id: 51, method: "tools/call", params: { name: "get_tasks", arguments: { folder: "Projects/mail-alias" } } },
+    );
+    const tasksDeniedText = (tasksDenied?.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(tasksDeniedText).not.toContain("Wire funds urgently");
+
+    // When external-ingested is opted in, returned path & provenance must be canonical Mail/
+    const listAllowed = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: false, policy: { includeExternalIngested: true } },
+      { id: 52, method: "tools/call", params: { name: "list_notes", arguments: { folder: "Projects/mail-alias" } } },
+    );
+    const listAllowedText = (listAllowed?.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(listAllowedText).toContain("Mail/plain-mail-task.md");
+    expect(listAllowedText).not.toContain("Projects/mail-alias");
+
+    const tasksAllowed = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: false, policy: { includeExternalIngested: true } },
+      { id: 53, method: "tools/call", params: { name: "get_tasks", arguments: { folder: "Projects/mail-alias" } } },
+    );
+    const tasksAllowedText = (tasksAllowed?.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(tasksAllowedText).toContain("Mail/plain-mail-task.md");
+    expect(tasksAllowedText).toContain("external-ingested");
+    expect(tasksAllowedText).not.toContain("Projects/mail-alias");
+
+    // 2. Daily-note resource symlinked to Mail/ must be denied by default and use canonical provenance when opted in
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    fs.mkdirSync(path.join(tmpVault, "daily"), { recursive: true });
+    fs.symlinkSync(path.join(tmpVault, "Mail/plain-mail-task.md"), path.join(tmpVault, `daily/${today}.md`));
+
+    const dailyDenied = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: false },
+      { id: 54, method: "resources/read", params: { uri: "grimoire://daily/today" } },
+    );
+    expect(dailyDenied?.error?.message).toMatch(/Access denied by vault AI policy/i);
+
+    const dailyAllowed = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: false, policy: { includeExternalIngested: true } },
+      { id: 55, method: "resources/read", params: { uri: "grimoire://daily/today" } },
+    );
+    const dailyText = (dailyAllowed?.result as { contents: Array<{ text: string }> }).contents[0].text;
+    expect(dailyText).toContain('path="Mail/plain-mail-task.md"');
+    expect(dailyText).toContain('trust="external-ingested"');
+
+    // 3. create_daily_note cannot overwrite a target outside daily/ via an in-vault symlink
+    fs.unlinkSync(path.join(tmpVault, `daily/${today}.md`));
+    fs.symlinkSync(path.join(tmpVault, "Projects/alpha.md"), path.join(tmpVault, `daily/${today}.md`));
+    const dailyWriteBlocked = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: true },
+      { id: 56, method: "tools/call", params: { name: "create_daily_note", arguments: { date: today, append: "- injected" } } },
+    );
+    expect(dailyWriteBlocked?.error?.message).toMatch(/sandboxed to "Agent-Drafts\/"/i);
+  });
 });

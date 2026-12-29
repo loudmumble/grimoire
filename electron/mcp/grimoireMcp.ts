@@ -152,6 +152,16 @@ function assertNotInternalMetadata(vaultRoot: string, full: string): void {
   }
 }
 
+function resolveCanonicalRelPath(vaultRoot: string, targetFullPath: string): string {
+  const canonicalRoot = canonicalizeNearestExisting(vaultRoot);
+  const canonicalFull = canonicalizeNearestExisting(targetFullPath);
+  const canonicalRel = path.relative(canonicalRoot, canonicalFull).replace(/\\/g, "/");
+  if (!canonicalRel || canonicalRel === "." || canonicalRel.startsWith("..") || path.isAbsolute(canonicalRel)) {
+    throw new Error("Symlink escape blocked: path resolves outside vault root");
+  }
+  return canonicalRel;
+}
+
 function effectivePolicy(options: McpEngineOptions): VaultAiPolicy {
   return {
     includeExternalIngested: false,
@@ -162,9 +172,15 @@ function effectivePolicy(options: McpEngineOptions): VaultAiPolicy {
 
 async function walkMarkdownFiles(vaultRoot: string, folderPrefix = ""): Promise<string[]> {
   const root = path.resolve(vaultRoot);
-  const startDir = folderPrefix ? resolveSafePath(root, folderPrefix) : root;
+  const canonicalRoot = canonicalizeNearestExisting(root);
+  const startDir = folderPrefix
+    ? canonicalizeNearestExisting(resolveSafePath(root, folderPrefix))
+    : canonicalRoot;
+  if (startDir !== canonicalRoot && !startDir.startsWith(canonicalRoot + path.sep)) {
+    throw new Error("Symlink escape blocked: folder resolves outside vault root");
+  }
   if (!fs.existsSync(startDir)) return [];
-  const results: string[] = [];
+  const results = new Set<string>();
 
   async function walk(dir: string, depth: number): Promise<void> {
     if (depth > 12) return;
@@ -180,14 +196,17 @@ async function walkMarkdownFiles(vaultRoot: string, folderPrefix = ""): Promise<
       if (e.isDirectory()) {
         await walk(full, depth + 1);
       } else if (e.isFile() && e.name.toLowerCase().endsWith(".md")) {
-        results.push(path.relative(root, full).replace(/\\/g, "/"));
+        const canonicalFull = canonicalizeNearestExisting(full);
+        const rel = path.relative(canonicalRoot, canonicalFull).replace(/\\/g, "/");
+        if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+          results.add(rel);
+        }
       }
     }
   }
 
   await walk(startDir, 0);
-  results.sort();
-  return results;
+  return [...results].sort();
 }
 
 export const MCP_TOOLS = [
@@ -352,13 +371,21 @@ async function executeMcpToolInternal(
       const files = await walkMarkdownFiles(vaultRoot, folder);
       const allowed: string[] = [];
       for (const rel of files) {
+        let full: string;
+        let canonicalRel: string;
+        try {
+          full = resolveSafePath(vaultRoot, rel);
+          canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
+        } catch {
+          continue;
+        }
         // Fast path check before reading file content
-        const pathCheck = evaluateNoteAccess(rel, undefined, policy);
+        const pathCheck = evaluateNoteAccess(canonicalRel, undefined, policy);
         if (!pathCheck.allowed) continue;
-        const content = await fsp.readFile(path.join(vaultRoot, rel), "utf-8").catch(() => "");
-        const fullCheck = evaluateNoteAccess(rel, content, policy);
+        const content = await fsp.readFile(full, "utf-8").catch(() => "");
+        const fullCheck = evaluateNoteAccess(canonicalRel, content, policy);
         if (!fullCheck.allowed) continue;
-        allowed.push(rel);
+        allowed.push(canonicalRel);
       }
       return { data: { total: allowed.length, notes: allowed.slice(0, limit) } };
     }
@@ -389,7 +416,7 @@ async function executeMcpToolInternal(
       const rawContent = await fsp.readFile(full, "utf-8");
       const access = evaluateNoteAccess(relFromCanonicalRoot, rawContent, policy);
       if (!access.allowed) {
-        throw new Error(`Access denied by vault AI policy: ${access.reason ?? rel}`);
+        throw new Error(`Access denied by vault AI policy: ${access.reason ?? relFromCanonicalRoot}`);
       }
 
       if (!encapsulate) {
@@ -397,12 +424,12 @@ async function executeMcpToolInternal(
         const proj = encapsulateUntrustedData(
           rawContent,
           boundary,
-          { path: rel, trust: access.provenance.trust, source: access.provenance.source },
+          { path: relFromCanonicalRoot, trust: access.provenance.trust, source: access.provenance.source },
           { sanitize: false, redact },
         );
         return {
           data: {
-            path: rel,
+            path: relFromCanonicalRoot,
             trust: access.provenance.trust,
             source: access.provenance.source,
             content: proj.sanitizedText,
@@ -415,19 +442,19 @@ async function executeMcpToolInternal(
         rawContent,
         boundary,
         {
-          path: rel,
-          title: path.basename(rel).replace(/\.md$/i, ""),
+          path: relFromCanonicalRoot,
+          title: path.basename(relFromCanonicalRoot).replace(/\.md$/i, ""),
           trust: access.provenance.trust,
           source: access.provenance.source,
         },
         { sanitize: true, redact },
       );
-      maybeEmitWarning(options, "read_note", rel, enc.warnings, rawContent);
+      maybeEmitWarning(options, "read_note", relFromCanonicalRoot, enc.warnings, rawContent);
 
       return {
         boundary,
         data: {
-          path: rel,
+          path: relFromCanonicalRoot,
           trust: access.provenance.trust,
           source: access.provenance.source,
           boundaryTag: boundary.tagName,
@@ -616,10 +643,18 @@ async function executeMcpToolInternal(
 
       for (const rel of files) {
         if (tasks.length >= limit) break;
-        const pathCheck = evaluateNoteAccess(rel, undefined, policy);
+        let full: string;
+        let canonicalRel: string;
+        try {
+          full = resolveSafePath(vaultRoot, rel);
+          canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
+        } catch {
+          continue;
+        }
+        const pathCheck = evaluateNoteAccess(canonicalRel, undefined, policy);
         if (!pathCheck.allowed) continue;
-        const content = await fsp.readFile(path.join(vaultRoot, rel), "utf-8").catch(() => "");
-        const access = evaluateNoteAccess(rel, content, policy);
+        const content = await fsp.readFile(full, "utf-8").catch(() => "");
+        const access = evaluateNoteAccess(canonicalRel, content, policy);
         if (!access.allowed) continue;
         if (!content.includes("[")) continue;
         const lines = content.split(/\r?\n/);
@@ -633,12 +668,12 @@ async function executeMcpToolInternal(
             const enc = encapsulateUntrustedData(
               rawTask,
               boundary,
-              { path: rel, trust: access.provenance.trust, source: access.provenance.source, kind: "task" },
+              { path: canonicalRel, trust: access.provenance.trust, source: access.provenance.source, kind: "task" },
               { sanitize: true, redact },
             );
-            maybeEmitWarning(options, "get_tasks", rel, enc.warnings);
+            maybeEmitWarning(options, "get_tasks", canonicalRel, enc.warnings);
             tasks.push({
-              path: rel,
+              path: canonicalRel,
               line: i + 1,
               done: isDone,
               trust: access.provenance.trust,
@@ -647,7 +682,7 @@ async function executeMcpToolInternal(
             });
           } else {
             tasks.push({
-              path: rel,
+              path: canonicalRel,
               line: i + 1,
               done: isDone,
               trust: access.provenance.trust,
@@ -679,13 +714,13 @@ async function executeMcpToolInternal(
       }
       const full = resolveSafePath(vaultRoot, rel);
       assertNotInternalMetadata(vaultRoot, full);
-      const canonicalRel = path.relative(resolveCanonicalTarget(vaultRoot), resolveCanonicalTarget(full)).replace(/\\/g, "/");
+      const canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
       const writeCheck = evaluateWriteTarget(canonicalRel, policy);
       if (!writeCheck.allowed) {
         throw new Error(writeCheck.reason ?? "Write target blocked by sandbox policy");
       }
       await enqueueMcpWrite(full, () => atomicWriteMcp(full, content));
-      return { data: { ok: true, path: rel } };
+      return { data: { ok: true, path: canonicalRel } };
     }
 
     case "append_to_note": {
@@ -701,7 +736,7 @@ async function executeMcpToolInternal(
       }
       const full = resolveSafePath(vaultRoot, rel);
       assertNotInternalMetadata(vaultRoot, full);
-      const canonicalRel = path.relative(resolveCanonicalTarget(vaultRoot), resolveCanonicalTarget(full)).replace(/\\/g, "/");
+      const canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
       const writeCheck = evaluateWriteTarget(canonicalRel, policy);
       if (!writeCheck.allowed) {
         throw new Error(writeCheck.reason ?? "Write target blocked by sandbox policy");
@@ -711,7 +746,7 @@ async function executeMcpToolInternal(
         const next = existing ? `${existing.trimEnd()}\n\n${text}\n` : `${text}\n`;
         await atomicWriteMcp(full, next);
       });
-      return { data: { ok: true, path: rel } };
+      return { data: { ok: true, path: canonicalRel } };
     }
 
     case "create_daily_note": {
@@ -727,7 +762,8 @@ async function executeMcpToolInternal(
       const rel = `daily/${dateStr}.md`;
       const full = resolveSafePath(vaultRoot, rel);
       assertNotInternalMetadata(vaultRoot, full);
-      const writeCheck = evaluateWriteTarget(rel, policy, { allowDailyFolder: true });
+      const canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
+      const writeCheck = evaluateWriteTarget(canonicalRel, policy, { allowDailyFolder: true });
       if (!writeCheck.allowed) {
         throw new Error(writeCheck.reason ?? "Write target blocked by sandbox policy");
       }
@@ -737,7 +773,7 @@ async function executeMcpToolInternal(
         const next = existing.trimEnd() + "\n" + append;
         await atomicWriteMcp(full, next);
       });
-      return { data: { ok: true, path: rel } };
+      return { data: { ok: true, path: canonicalRel } };
     }
 
     default:
@@ -837,13 +873,22 @@ export async function handleMcpRequest(
 
       case "resources/read": {
         const uri = String(req.params?.uri ?? "");
+        const vaultRoot = path.resolve(options.vaultPath);
         if (uri === "grimoire://vault/notes") {
-          const files = await walkMarkdownFiles(options.vaultPath);
+          const files = await walkMarkdownFiles(vaultRoot);
           const allowed: string[] = [];
           for (const rel of files) {
-            if (!evaluateNoteAccess(rel, undefined, policy).allowed) continue;
-            const content = await fsp.readFile(path.join(options.vaultPath, rel), "utf-8").catch(() => "");
-            if (evaluateNoteAccess(rel, content, policy).allowed) allowed.push(rel);
+            let full: string;
+            let canonicalRel: string;
+            try {
+              full = resolveSafePath(vaultRoot, rel);
+              canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
+            } catch {
+              continue;
+            }
+            if (!evaluateNoteAccess(canonicalRel, undefined, policy).allowed) continue;
+            const content = await fsp.readFile(full, "utf-8").catch(() => "");
+            if (evaluateNoteAccess(canonicalRel, content, policy).allowed) allowed.push(canonicalRel);
           }
           return {
             jsonrpc: "2.0",
@@ -856,14 +901,16 @@ export async function handleMcpRequest(
         if (uri === "grimoire://daily/today") {
           const today = localDateStr();
           const rel = `daily/${today}.md`;
-          const full = resolveSafePath(options.vaultPath, rel);
+          const full = resolveSafePath(vaultRoot, rel);
+          assertNotInternalMetadata(vaultRoot, full);
+          const canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
           const rawText = await fsp.readFile(full, "utf-8").catch(() => `# ${today}\n`);
-          const access = evaluateNoteAccess(rel, rawText, policy);
+          const access = evaluateNoteAccess(canonicalRel, rawText, policy);
           if (!access.allowed) {
             return {
               jsonrpc: "2.0",
               id,
-              error: { code: -32000, message: `Access denied by vault AI policy: ${access.reason ?? rel}` },
+              error: { code: -32000, message: `Access denied by vault AI policy: ${access.reason ?? canonicalRel}` },
             };
           }
           let outText = rawText;
@@ -872,10 +919,10 @@ export async function handleMcpRequest(
             const enc = encapsulateUntrustedData(
               rawText,
               boundary,
-              { path: rel, title: today, trust: access.provenance.trust, source: access.provenance.source },
+              { path: canonicalRel, title: today, trust: access.provenance.trust, source: access.provenance.source },
               { sanitize: true, redact },
             );
-            maybeEmitWarning(options, "resources/read", rel, enc.warnings, rawText);
+            maybeEmitWarning(options, "resources/read", canonicalRel, enc.warnings, rawText);
             outText = `${buildMcpUntrustedPreamble(boundary)}\n\n${enc.wrapped}`;
           }
           return {
