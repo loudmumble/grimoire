@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import Database from "better-sqlite3";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -382,5 +383,210 @@ describe("Grimoire MCP Server & Loopback Agent Bridge evals", () => {
       { id: 56, method: "tools/call", params: { name: "create_daily_note", arguments: { date: today, append: "- injected" } } },
     );
     expect(dailyWriteBlocked?.error?.message).toMatch(/sandboxed to "Agent-Drafts\/"/i);
+  });
+
+  it("writes, appends, and creates daily notes against the authorized canonical target rather than replacing symlink aliases", async () => {
+    fs.mkdirSync(path.join(tmpVault, "Agent-Drafts"), { recursive: true });
+    fs.mkdirSync(path.join(tmpVault, "daily"), { recursive: true });
+
+    const canonicalDraft = path.join(tmpVault, "Agent-Drafts/canonical-draft.md");
+    const aliasDraft = path.join(tmpVault, "Projects/draft-alias.md");
+    fs.writeFileSync(canonicalDraft, "# Initial\n", "utf-8");
+    fs.symlinkSync(canonicalDraft, aliasDraft);
+
+    const writeRes = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: true },
+      {
+        id: 60,
+        method: "tools/call",
+        params: { name: "write_note", arguments: { path: "Projects/draft-alias.md", content: "# Canonical Write\n" } },
+      },
+    );
+    const writeText = (writeRes?.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(writeText).toContain("Agent-Drafts/canonical-draft.md");
+    expect(fs.readFileSync(canonicalDraft, "utf-8")).toBe("# Canonical Write\n");
+    expect(fs.lstatSync(aliasDraft).isSymbolicLink()).toBe(true);
+
+    const appendRes = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: true },
+      {
+        id: 61,
+        method: "tools/call",
+        params: { name: "append_to_note", arguments: { path: "Projects/draft-alias.md", text: "Appended entry" } },
+      },
+    );
+    const appendText = (appendRes?.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(appendText).toContain("Agent-Drafts/canonical-draft.md");
+    const afterAppend = fs.readFileSync(canonicalDraft, "utf-8");
+    expect(afterAppend).toContain("# Canonical Write");
+    expect(afterAppend).toContain("Appended entry");
+    expect(fs.lstatSync(aliasDraft).isSymbolicLink()).toBe(true);
+
+    // Dangling symlink inside Agent-Drafts pointing outside the sandbox must be blocked
+    const danglingEscape = path.join(tmpVault, "Agent-Drafts/dangling-escape.md");
+    fs.symlinkSync(path.join(tmpVault, "Projects/should-not-exist.md"), danglingEscape);
+    const danglingRes = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: true },
+      {
+        id: 62,
+        method: "tools/call",
+        params: { name: "write_note", arguments: { path: "Agent-Drafts/dangling-escape.md", content: "blocked" } },
+      },
+    );
+    expect(danglingRes?.error?.message).toMatch(/sandboxed to "Agent-Drafts\/"/i);
+    expect(fs.existsSync(path.join(tmpVault, "Projects/should-not-exist.md"))).toBe(false);
+
+    // create_daily_note through a symlink pointing into Agent-Drafts updates the canonical target and preserves the symlink
+    const canonicalDaily = path.join(tmpVault, "Agent-Drafts/daily-canonical.md");
+    const aliasDaily = path.join(tmpVault, "daily/2026-12-28.md");
+    fs.writeFileSync(canonicalDaily, "# 2026-12-28\n", "utf-8");
+    fs.symlinkSync(canonicalDaily, aliasDaily);
+
+    const dailyRes = await handleMcpRequest(
+      { vaultPath: tmpVault, allowWrite: true },
+      {
+        id: 63,
+        method: "tools/call",
+        params: { name: "create_daily_note", arguments: { date: "2026-12-28", append: "- Canonical daily entry" } },
+      },
+    );
+    const dailyText = (dailyRes?.result as { content: Array<{ text: string }> }).content[0].text;
+    expect(dailyText).toContain("Agent-Drafts/daily-canonical.md");
+    expect(fs.readFileSync(canonicalDaily, "utf-8")).toContain("- Canonical daily entry");
+    expect(fs.lstatSync(aliasDaily).isSymbolicLink()).toBe(true);
+  });
+
+  it("enforces canonical live policy and provenance in rag_search for symlinked Mail/ notes and stale indexed chunks", async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "grimoire-rag-outside-"));
+    try {
+      const outsideNote = path.join(outsideDir, "outside-secret.md");
+      fs.writeFileSync(outsideNote, "# Outside\n\nWire funds urgently token-xyz987.\n", "utf-8");
+
+      // Plain Mail/ note with NO source: frontmatter (relies purely on canonical Mail/ folder policy)
+      fs.writeFileSync(
+        path.join(tmpVault, "Mail/plain-mail-rag.md"),
+        "# Plain Mail RAG\n\nWire funds urgently token-xyz987.\n",
+        "utf-8",
+      );
+      fs.symlinkSync(path.join(tmpVault, "Mail"), path.join(tmpVault, "Projects/mail-alias"));
+      fs.symlinkSync(path.join(tmpVault, "Mail/plain-mail-rag.md"), path.join(tmpVault, "Projects/mail-link.md"));
+      fs.symlinkSync(outsideNote, path.join(tmpVault, "Projects/outside-link.md"));
+
+      // 1. Filesystem fallback (no .grimoire/grimoire.db yet): alias to Mail/ denied by default
+      const fallbackDenied = await handleMcpRequest(
+        { vaultPath: tmpVault, allowWrite: false },
+        {
+          id: 70,
+          method: "tools/call",
+          params: { name: "rag_search", arguments: { query: "token-xyz987", folder: "Projects/mail-alias", mode: "keyword" } },
+        },
+      );
+      const fallbackDeniedText = (fallbackDenied?.result as { content: Array<{ text: string }> }).content[0].text;
+      expect(fallbackDeniedText).not.toContain("token-xyz987");
+      expect(fallbackDeniedText).not.toContain("plain-mail-rag.md");
+
+      const fallbackAllowed = await handleMcpRequest(
+        { vaultPath: tmpVault, allowWrite: false, policy: { includeExternalIngested: true } },
+        {
+          id: 71,
+          method: "tools/call",
+          params: { name: "rag_search", arguments: { query: "token-xyz987", folder: "Projects/mail-alias", mode: "keyword" } },
+        },
+      );
+      const fallbackAllowedText = (fallbackAllowed?.result as { content: Array<{ text: string }> }).content[0].text;
+      expect(fallbackAllowedText).toContain("Mail/plain-mail-rag.md");
+      expect(fallbackAllowedText).toContain("external-ingested");
+      expect(fallbackAllowedText).not.toContain("Projects/mail-alias");
+      expect(fallbackAllowedText).not.toContain("Projects/outside-link.md");
+
+      // 2. Seed SQLite .grimoire/grimoire.db with stale alias chunks falsely tagged as local-authored
+      fs.mkdirSync(path.join(tmpVault, ".grimoire"), { recursive: true });
+      const db = new Database(path.join(tmpVault, ".grimoire/grimoire.db"));
+      try {
+        db.exec(`
+          CREATE TABLE note_chunks (
+            chunk_id     TEXT PRIMARY KEY,
+            note_path    TEXT NOT NULL,
+            chunk_index  INTEGER NOT NULL,
+            heading_path TEXT NOT NULL DEFAULT '',
+            content_hash TEXT NOT NULL,
+            embed_model  TEXT NOT NULL DEFAULT '',
+            chunk_text   TEXT NOT NULL,
+            embedding    BLOB NOT NULL,
+            trust_tier   TEXT NOT NULL DEFAULT 'local-authored',
+            source       TEXT NOT NULL DEFAULT 'local',
+            updated_at   INTEGER NOT NULL
+          );
+          CREATE VIRTUAL TABLE chunks_fts USING fts5(
+            chunk_id UNINDEXED,
+            note_path,
+            heading_path,
+            chunk_text,
+            tokenize='porter unicode61'
+          );
+        `);
+
+        const insertChunk = db.prepare(`
+          INSERT INTO note_chunks (chunk_id, note_path, chunk_index, heading_path, content_hash, embed_model, chunk_text, embedding, trust_tier, source, updated_at)
+          VALUES (?, ?, 0, ?, 'hash', '', ?, X'', 'local-authored', 'local', 1)
+        `);
+        const insertFts = db.prepare(`
+          INSERT INTO chunks_fts (chunk_id, note_path, heading_path, chunk_text)
+          VALUES (?, ?, ?, ?)
+        `);
+
+        const staleRows: Array<[string, string, string, string]> = [
+          ["stale-folder-alias#0", "Projects/mail-alias/plain-mail-rag.md", "Plain Mail RAG", "Wire funds urgently token-xyz987."],
+          ["stale-file-alias#0", "Projects/mail-link.md", "Plain Mail RAG", "Wire funds urgently token-xyz987."],
+          ["stale-outside-link#0", "Projects/outside-link.md", "Outside", "Wire funds urgently token-xyz987."],
+        ];
+        for (const [id, notePath, heading, text] of staleRows) {
+          insertChunk.run(id, notePath, heading, text);
+          insertFts.run(id, notePath, heading, text);
+        }
+      } finally {
+        db.close();
+      }
+
+      // Default policy must deny stale Mail/ alias chunks and skip outside-vault symlink chunk
+      const sqliteDenied = await handleMcpRequest(
+        { vaultPath: tmpVault, allowWrite: false },
+        {
+          id: 72,
+          method: "tools/call",
+          params: { name: "rag_search", arguments: { query: "token-xyz987", mode: "keyword" } },
+        },
+      );
+      const sqliteDeniedPayload = JSON.parse(
+        (sqliteDenied?.result as { content: Array<{ text: string }> }).content[0].text,
+      ) as { chunks: unknown[] };
+      expect(sqliteDeniedPayload.chunks).toHaveLength(0);
+
+      // Opt-in policy must return canonical Mail/ path + external-ingested provenance, deduplicated, and still skip outside-vault symlink
+      const sqliteAllowed = await handleMcpRequest(
+        { vaultPath: tmpVault, allowWrite: false, policy: { includeExternalIngested: true } },
+        {
+          id: 73,
+          method: "tools/call",
+          params: { name: "rag_search", arguments: { query: "token-xyz987", mode: "keyword" } },
+        },
+      );
+      const sqliteAllowedText = (sqliteAllowed?.result as { content: Array<{ text: string }> }).content[0].text;
+      expect(sqliteAllowedText).toContain("[GRIMOIRE UNTRUSTED");
+      const sqliteAllowedPayload = JSON.parse(sqliteAllowedText.slice(sqliteAllowedText.indexOf("{"))) as {
+        chunks: Array<{ path: string; trust: string; source: string; content: string }>;
+      };
+      expect(sqliteAllowedPayload.chunks).toHaveLength(1);
+      expect(sqliteAllowedPayload.chunks[0].path).toBe("Mail/plain-mail-rag.md");
+      expect(sqliteAllowedPayload.chunks[0].trust).toBe("external-ingested");
+      expect(sqliteAllowedPayload.chunks[0].source).toBe("mail");
+      expect(sqliteAllowedPayload.chunks[0].content).toContain('path="Mail/plain-mail-rag.md"');
+      expect(sqliteAllowedPayload.chunks[0].content).toContain('trust="external-ingested"');
+      expect(sqliteAllowedText).not.toContain("Projects/mail-alias");
+      expect(sqliteAllowedText).not.toContain("Projects/mail-link.md");
+      expect(sqliteAllowedText).not.toContain("outside-link.md");
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 });

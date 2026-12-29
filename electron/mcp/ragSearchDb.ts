@@ -27,6 +27,7 @@ import {
   type RankedChunkCandidate,
   type VaultAiPolicy,
 } from "../security";
+import { canonicalizeNearestExisting, resolveCanonicalVaultPath } from "../ipc/urlGuard";
 
 let BetterSqlite3: typeof import("better-sqlite3") | null = null;
 try {
@@ -122,20 +123,84 @@ function makeSnippet(text: string): string {
   return text.replace(/\s+/g, " ").trim().slice(0, 220);
 }
 
+function resolveLiveCanonicalNote(
+  vaultRoot: string,
+  rawRelPath: string,
+): { canonicalFull: string; canonicalRel: string } | null {
+  let full: string;
+  try {
+    full = resolveCanonicalVaultPath(vaultRoot, rawRelPath);
+  } catch {
+    return null;
+  }
+  if (!fs.existsSync(full)) return null;
+  let canonicalRoot: string;
+  let canonicalFull: string;
+  try {
+    canonicalRoot = canonicalizeNearestExisting(vaultRoot);
+    canonicalFull = fs.realpathSync(full);
+    if (!fs.statSync(canonicalFull).isFile()) return null;
+  } catch {
+    return null;
+  }
+  if (canonicalFull === canonicalRoot || !canonicalFull.startsWith(canonicalRoot + path.sep)) {
+    return null;
+  }
+  const canonicalRel = path.relative(canonicalRoot, canonicalFull).replace(/\\/g, "/");
+  if (
+    !canonicalRel ||
+    canonicalRel === "." ||
+    canonicalRel.startsWith("..") ||
+    path.isAbsolute(canonicalRel) ||
+    canonicalRel === ".grimoire" ||
+    canonicalRel.startsWith(".grimoire/")
+  ) {
+    return null;
+  }
+  return { canonicalFull, canonicalRel };
+}
+
+function resolveCanonicalFolderFilter(vaultRoot: string, folder?: string): string | undefined | null {
+  const trimmed = folder?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const canonicalRoot = canonicalizeNearestExisting(vaultRoot);
+    const full = resolveCanonicalVaultPath(vaultRoot, trimmed);
+    const canonicalDir = canonicalizeNearestExisting(full);
+    if (canonicalDir !== canonicalRoot && !canonicalDir.startsWith(canonicalRoot + path.sep)) {
+      return null;
+    }
+    const rel = path.relative(canonicalRoot, canonicalDir).replace(/\\/g, "/");
+    if (rel === ".grimoire" || rel.startsWith(".grimoire/")) {
+      return null;
+    }
+    return rel === "." ? "" : rel;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Pure-filesystem lexical chunk search fallback when `.grimoire/grimoire.db`
  * has not been indexed yet or `better-sqlite3` is unavailable.
  */
 async function fallbackFilesystemChunkSearch(opts: RagChunkSearchOptions): Promise<RagChunkHit[]> {
   const vaultRoot = path.resolve(opts.vaultPath);
+  const canonicalRoot = canonicalizeNearestExisting(vaultRoot);
+  const canonicalFolder = resolveCanonicalFolderFilter(vaultRoot, opts.folder);
+  if (canonicalFolder === null) return [];
+
+  const startDir = canonicalFolder ? path.join(canonicalRoot, canonicalFolder) : canonicalRoot;
+  if (!fs.existsSync(startDir)) return [];
+
   const topK = Math.max(1, Math.min(20, opts.topK ?? 6));
   const maxPerNote = Math.max(1, opts.maxChunksPerNote ?? 2);
   const terms = [...new Set((opts.query.toLowerCase().match(/[a-z0-9_]{2,}/g) ?? []))].slice(0, 16);
   if (terms.length === 0) return [];
 
-  const relFiles: string[] = [];
+  const canonicalFiles = new Map<string, string>();
   async function walk(dir: string, depth: number): Promise<void> {
-    if (depth > 8 || relFiles.length >= 2000) return;
+    if (depth > 8 || canonicalFiles.size >= 2000) return;
     let entries: fs.Dirent[];
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -147,24 +212,25 @@ async function fallbackFilesystemChunkSearch(opts: RagChunkSearchOptions): Promi
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         await walk(full, depth + 1);
-      } else if (e.isFile() && e.name.toLowerCase().endsWith(".md")) {
-        const rel = path.relative(vaultRoot, full).replace(/\\/g, "/");
-        if (matchesFolderFilter(rel, opts.folder)) {
-          relFiles.push(rel);
+      } else if ((e.isFile() || e.isSymbolicLink()) && e.name.toLowerCase().endsWith(".md")) {
+        const lexicalRel = path.relative(canonicalRoot, full).replace(/\\/g, "/");
+        const resolved = resolveLiveCanonicalNote(vaultRoot, lexicalRel);
+        if (resolved && !canonicalFiles.has(resolved.canonicalRel)) {
+          canonicalFiles.set(resolved.canonicalRel, resolved.canonicalFull);
         }
       }
     }
   }
-  await walk(vaultRoot, 0);
+  await walk(startDir, 0);
 
   const scored: Array<RagChunkHit & { rawScore: number }> = [];
-  for (const rel of relFiles) {
-    const content = await fsp.readFile(path.join(vaultRoot, rel), "utf-8").catch(() => "");
+  for (const [canonicalRel, canonicalFull] of canonicalFiles.entries()) {
+    const content = await fsp.readFile(canonicalFull, "utf-8").catch(() => "");
     if (!content.trim()) continue;
-    const access = evaluateNoteAccess(rel, content, opts.policy);
+    const access = evaluateNoteAccess(canonicalRel, content, opts.policy);
     if (!access.allowed) continue;
 
-    const title = titleFromPath(rel);
+    const title = titleFromPath(canonicalRel);
     const chunks = chunkMarkdownNote(content, { title, sanitize: true });
     for (const ch of chunks) {
       const hay = `${ch.headingPath}\n${ch.text}`.toLowerCase();
@@ -183,7 +249,7 @@ async function fallbackFilesystemChunkSearch(opts: RagChunkSearchOptions): Promi
       if (matchedTerms === 0) continue;
       const rawScore = matchedTerms * 3 + Math.log1p(tf);
       scored.push({
-        path: rel,
+        path: canonicalRel,
         title,
         chunkIndex: ch.chunkIndex,
         headingPath: ch.headingPath,
@@ -231,6 +297,8 @@ export async function searchVaultRagChunks(opts: RagChunkSearchOptions): Promise
   const topK = Math.max(1, Math.min(20, opts.topK ?? 6));
   const maxPerNote = Math.max(1, opts.maxChunksPerNote ?? 2);
   const vaultRoot = path.resolve(opts.vaultPath);
+  const canonicalFolder = resolveCanonicalFolderFilter(vaultRoot, opts.folder);
+  if (canonicalFolder === null) return [];
   const dbFile = path.join(vaultRoot, ".grimoire", "grimoire.db");
 
   if (!BetterSqlite3 || !fs.existsSync(dbFile)) {
@@ -243,6 +311,10 @@ export async function searchVaultRagChunks(opts: RagChunkSearchOptions): Promise
   } catch {
     return fallbackFilesystemChunkSearch(opts);
   }
+
+  const matchesRequestedFolder = (notePath: string): boolean =>
+    matchesFolderFilter(notePath, opts.folder) ||
+    (canonicalFolder !== undefined && matchesFolderFilter(notePath, canonicalFolder));
 
   try {
     // Check whether the upgraded `note_chunks` table exists and is populated
@@ -292,7 +364,7 @@ export async function searchVaultRagChunks(opts: RagChunkSearchOptions): Promise
           }>;
 
           for (const r of rows) {
-            if (!matchesFolderFilter(r.note_path, opts.folder)) continue;
+            if (!matchesRequestedFolder(r.note_path)) continue;
             lexicalCandidates.push({
               chunkId: r.chunk_id,
               notePath: r.note_path,
@@ -333,7 +405,7 @@ export async function searchVaultRagChunks(opts: RagChunkSearchOptions): Promise
 
         const scoredVec: Array<{ row: (typeof rows)[number]; score: number }> = [];
         for (const r of rows) {
-          if (!matchesFolderFilter(r.note_path, opts.folder)) continue;
+          if (!matchesRequestedFolder(r.note_path)) continue;
           const vec = blobToVec(r.embedding);
           if (vec.length !== qVec.length) continue;
           const sim = dotProduct(qVec, vec);
@@ -365,30 +437,49 @@ export async function searchVaultRagChunks(opts: RagChunkSearchOptions): Promise
       maxChunksPerNote: maxPerNote,
     });
 
-    // Enforce live vault policy & verify file still exists on disk
+    // Enforce live vault policy against canonical targets & verify files still exist on disk
     const results: RagChunkHit[] = [];
-    const policyCache = new Map<string, ReturnType<typeof evaluateNoteAccess> | null>();
+    const seenChunks = new Set<string>();
+    const perCanonicalNote = new Map<string, number>();
+    const policyCache = new Map<
+      string,
+      { canonicalRel: string; access: ReturnType<typeof evaluateNoteAccess> } | null
+    >();
 
     for (const hit of fused) {
       if (results.length >= topK) break;
-      let access = policyCache.get(hit.notePath);
-      if (access === undefined) {
-        const full = path.resolve(vaultRoot, hit.notePath);
-        if (!full.startsWith(vaultRoot + path.sep) || !fs.existsSync(full)) {
-          access = null;
+      let resolved = policyCache.get(hit.notePath);
+      if (resolved === undefined) {
+        const target = resolveLiveCanonicalNote(vaultRoot, hit.notePath);
+        if (!target) {
+          resolved = null;
         } else {
-          const liveContent = await fsp.readFile(full, "utf-8").catch(() => null);
-          access = liveContent === null ? null : evaluateNoteAccess(hit.notePath, liveContent, opts.policy);
+          const liveContent = await fsp.readFile(target.canonicalFull, "utf-8").catch(() => null);
+          resolved =
+            liveContent === null
+              ? null
+              : {
+                  canonicalRel: target.canonicalRel,
+                  access: evaluateNoteAccess(target.canonicalRel, liveContent, opts.policy),
+                };
         }
-        policyCache.set(hit.notePath, access);
+        policyCache.set(hit.notePath, resolved);
       }
-      if (!access || !access.allowed) continue;
+      if (!resolved || !resolved.access.allowed) continue;
+
+      const { canonicalRel, access } = resolved;
+      const chunkKey = `${canonicalRel}#${hit.chunkIndex}`;
+      if (seenChunks.has(chunkKey)) continue;
+      const noteCount = perCanonicalNote.get(canonicalRel) ?? 0;
+      if (noteCount >= maxPerNote) continue;
+      seenChunks.add(chunkKey);
+      perCanonicalNote.set(canonicalRel, noteCount + 1);
 
       results.push({
-        path: hit.notePath,
-        title: titleFromPath(hit.notePath),
+        path: canonicalRel,
+        title: titleFromPath(canonicalRel),
         chunkIndex: hit.chunkIndex,
-        headingPath: hit.headingPath || titleFromPath(hit.notePath),
+        headingPath: hit.headingPath || titleFromPath(canonicalRel),
         score: Number(hit.score.toFixed(4)),
         snippet: makeSnippet(hit.text),
         chunkText: hit.text,

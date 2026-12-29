@@ -152,14 +152,45 @@ function assertNotInternalMetadata(vaultRoot: string, full: string): void {
   }
 }
 
-function resolveCanonicalRelPath(vaultRoot: string, targetFullPath: string): string {
+function resolveCanonicalVaultTarget(
+  vaultRoot: string,
+  targetFullPath: string,
+): { canonicalFull: string; canonicalRel: string } {
   const canonicalRoot = canonicalizeNearestExisting(vaultRoot);
-  const canonicalFull = canonicalizeNearestExisting(targetFullPath);
+  let probe = path.resolve(targetFullPath);
+  for (let depth = 0; depth < 16; depth++) {
+    if (fs.existsSync(probe)) {
+      probe = fs.realpathSync(probe);
+      break;
+    }
+    try {
+      const st = fs.lstatSync(probe);
+      if (st.isSymbolicLink()) {
+        if (depth === 15) {
+          throw new Error("Symlink escape blocked: too many symbolic links");
+        }
+        const rawLink = fs.readlinkSync(probe);
+        const linkDirReal = canonicalizeNearestExisting(path.dirname(probe));
+        probe = path.isAbsolute(rawLink) ? path.resolve(rawLink) : path.resolve(linkDirReal, rawLink);
+        continue;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Symlink escape blocked")) {
+        throw err;
+      }
+    }
+    break;
+  }
+  const canonicalFull = canonicalizeNearestExisting(probe);
   const canonicalRel = path.relative(canonicalRoot, canonicalFull).replace(/\\/g, "/");
   if (!canonicalRel || canonicalRel === "." || canonicalRel.startsWith("..") || path.isAbsolute(canonicalRel)) {
     throw new Error("Symlink escape blocked: path resolves outside vault root");
   }
-  return canonicalRel;
+  return { canonicalFull, canonicalRel };
+}
+
+function resolveCanonicalRelPath(vaultRoot: string, targetFullPath: string): string {
+  return resolveCanonicalVaultTarget(vaultRoot, targetFullPath).canonicalRel;
 }
 
 function effectivePolicy(options: McpEngineOptions): VaultAiPolicy {
@@ -714,12 +745,13 @@ async function executeMcpToolInternal(
       }
       const full = resolveSafePath(vaultRoot, rel);
       assertNotInternalMetadata(vaultRoot, full);
-      const canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
+      const { canonicalFull, canonicalRel } = resolveCanonicalVaultTarget(vaultRoot, full);
+      assertNotInternalMetadata(vaultRoot, canonicalFull);
       const writeCheck = evaluateWriteTarget(canonicalRel, policy);
       if (!writeCheck.allowed) {
         throw new Error(writeCheck.reason ?? "Write target blocked by sandbox policy");
       }
-      await enqueueMcpWrite(full, () => atomicWriteMcp(full, content));
+      await enqueueMcpWrite(canonicalFull, () => atomicWriteMcp(canonicalFull, content));
       return { data: { ok: true, path: canonicalRel } };
     }
 
@@ -736,15 +768,16 @@ async function executeMcpToolInternal(
       }
       const full = resolveSafePath(vaultRoot, rel);
       assertNotInternalMetadata(vaultRoot, full);
-      const canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
+      const { canonicalFull, canonicalRel } = resolveCanonicalVaultTarget(vaultRoot, full);
+      assertNotInternalMetadata(vaultRoot, canonicalFull);
       const writeCheck = evaluateWriteTarget(canonicalRel, policy);
       if (!writeCheck.allowed) {
         throw new Error(writeCheck.reason ?? "Write target blocked by sandbox policy");
       }
-      await enqueueMcpWrite(full, async () => {
-        const existing = await fsp.readFile(full, "utf-8").catch(() => "");
+      await enqueueMcpWrite(canonicalFull, async () => {
+        const existing = await fsp.readFile(canonicalFull, "utf-8").catch(() => "");
         const next = existing ? `${existing.trimEnd()}\n\n${text}\n` : `${text}\n`;
-        await atomicWriteMcp(full, next);
+        await atomicWriteMcp(canonicalFull, next);
       });
       return { data: { ok: true, path: canonicalRel } };
     }
@@ -762,16 +795,17 @@ async function executeMcpToolInternal(
       const rel = `daily/${dateStr}.md`;
       const full = resolveSafePath(vaultRoot, rel);
       assertNotInternalMetadata(vaultRoot, full);
-      const canonicalRel = resolveCanonicalRelPath(vaultRoot, full);
+      const { canonicalFull, canonicalRel } = resolveCanonicalVaultTarget(vaultRoot, full);
+      assertNotInternalMetadata(vaultRoot, canonicalFull);
       const writeCheck = evaluateWriteTarget(canonicalRel, policy, { allowDailyFolder: true });
       if (!writeCheck.allowed) {
         throw new Error(writeCheck.reason ?? "Write target blocked by sandbox policy");
       }
       const append = typeof args.append === "string" && args.append.trim() ? `\n${args.append.trim()}\n` : "";
-      await enqueueMcpWrite(full, async () => {
-        const existing = await fsp.readFile(full, "utf-8").catch(() => `# ${dateStr}\n`);
+      await enqueueMcpWrite(canonicalFull, async () => {
+        const existing = await fsp.readFile(canonicalFull, "utf-8").catch(() => `# ${dateStr}\n`);
         const next = existing.trimEnd() + "\n" + append;
-        await atomicWriteMcp(full, next);
+        await atomicWriteMcp(canonicalFull, next);
       });
       return { data: { ok: true, path: canonicalRel } };
     }
