@@ -2,28 +2,32 @@ import { ipcMain, app } from "electron";
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
+import { execFileSync } from "child_process";
 import { assertAllowedVault } from "./pathRegistry";
 import * as os from "os";
 
 // Per-vault advisory lock. A vault may be opened in separate Grimoire instances
 // at the same time as long as they are DIFFERENT vaults — but the SAME vault
-// must never be writable by two processes on the same machine at once
-// (interleaved autosaves / SQLite contention can corrupt notes).
+// must never be writable by two processes of this user on the same machine at
+// once (interleaved autosaves / SQLite contention can corrupt notes).
 //
-// Lock files are stored machine-locally under `~/.grimoire/locks/<hash>.lock`
-// (keyed by SHA-256 of the canonical vault path) rather than inside
-// `<vault>/.grimoire/.lock`, so cloud/Syncthing/Git-synced vaults never carry
-// another device's lock file onto a different machine.
+// Lock files are stored per-user under `~/.grimoire/locks/<hash>.lock` (mode
+// `0o700`, keyed by SHA-256 of the canonical vault path) rather than inside
+// `<vault>/.grimoire/.lock` or a world-writable temp dir, so synced vaults never
+// carry another device's lock file and local temp-dir symlink/DoS issues are
+// avoided.
 //
-// Crash / power-loss safety: the lock records the owning PID + host + start
-// timestamp. If a lock is found whose PID is no longer alive on this host — or
-// whose timestamp predates the OS boot (protecting against PID reuse after a
-// reboot) — it is treated as stale and reclaimed atomically on the next open.
+// Crash / power-loss safety: the lock records the owning PID + host + OS boot
+// identifier (when available). If a lock is found whose PID is no longer alive
+// on this host — or whose boot ID differs from the current boot (protecting
+// against PID reuse after a reboot without relying on wall-clock time) — it is
+// treated as stale and reclaimed atomically on the next open.
 
 export interface LockInfo {
   pid: number;
   host: string;
   startedAt: number;
+  bootId?: string;
   nonce?: string;
   vault?: string;
 }
@@ -37,10 +41,39 @@ export interface AcquireResult {
 // Lock files this process currently owns (canonical lock file path -> true).
 const held = new Set<string>();
 let lockDirOverride: string | null = null;
+let cachedBootId: string | null | undefined;
 
 /** Override the lock directory in tests so unit tests never touch ~/.grimoire/locks. */
 export function setLockDirForTests(dir: string | null): void {
   lockDirOverride = dir;
+}
+
+/** Override the OS boot identifier in tests (`undefined` restores auto-detection). */
+export function setBootIdForTests(id: string | null | undefined): void {
+  cachedBootId = id;
+}
+
+function getCurrentBootId(): string | null {
+  if (cachedBootId !== undefined) return cachedBootId;
+  try {
+    if (process.platform === "linux") {
+      const id = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf-8").trim();
+      cachedBootId = id || null;
+      return cachedBootId;
+    }
+    if (process.platform === "darwin") {
+      const id = execFileSync("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], {
+        encoding: "utf-8",
+        timeout: 1000,
+      }).trim();
+      cachedBootId = id || null;
+      return cachedBootId;
+    }
+  } catch {
+    // Fall back to PID liveness checks only when no boot ID is available.
+  }
+  cachedBootId = null;
+  return null;
 }
 
 function getLockDir(): string {
@@ -48,12 +81,13 @@ function getLockDir(): string {
 }
 
 function canonicalVaultPath(vault: string): string {
+  const realpath = fs.realpathSync.native ?? fs.realpathSync;
   const resolved = path.resolve(vault);
   const trailing: string[] = [];
   let current = resolved;
   while (true) {
     try {
-      const real = fs.realpathSync(current);
+      const real = realpath(current);
       return trailing.length > 0 ? path.join(real, ...trailing.reverse()) : real;
     } catch {
       const parent = path.dirname(current);
@@ -66,9 +100,9 @@ function canonicalVaultPath(vault: string): string {
 
 export function lockPathFor(vault: string): string {
   const canonical = canonicalVaultPath(vault);
-  const normalized = process.platform === "win32" || process.platform === "darwin"
-    ? canonical.toLowerCase()
-    : canonical;
+  // Preserve distinct paths on case-sensitive POSIX/APFS volumes (realpathSync.native
+  // already canonicalizes on-disk casing on case-insensitive APFS/HFS+ volumes).
+  const normalized = process.platform === "win32" ? canonical.toLowerCase() : canonical;
   const hash = crypto.createHash("sha256").update(normalized).digest("hex");
   return path.join(getLockDir(), `${hash}.lock`);
 }
@@ -86,19 +120,15 @@ function pidAlive(pid: number): boolean {
 
 const EMPTY_LOCK_GRACE_MS = 5_000;
 const RECLAIM_MUTEX_STALE_MS = 10_000;
-const BOOT_TIME_SKEW_MS = 5_000;
-
-function isPredatingBoot(startedAt: number): boolean {
-  if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return false;
-  const uptimeSec = os.uptime();
-  if (!Number.isFinite(uptimeSec) || uptimeSec <= 0) return false;
-  const bootTimeMs = Date.now() - uptimeSec * 1000;
-  return startedAt < bootTimeMs - BOOT_TIME_SKEW_MS;
-}
 
 function isStaleSameHostLock(info: LockInfo): boolean {
   if (info.host !== os.hostname()) return false;
-  return !pidAlive(info.pid) || isPredatingBoot(info.startedAt);
+  if (!pidAlive(info.pid)) return true;
+  const currentBootId = getCurrentBootId();
+  if (currentBootId && typeof info.bootId === "string" && info.bootId.length > 0) {
+    return info.bootId !== currentBootId;
+  }
+  return false;
 }
 
 type ReadLockResult =
@@ -146,10 +176,12 @@ function readLock(lp: string): LockInfo | null {
 // Atomically publish a fully-populated lock file so concurrent readers never
 // observe an empty/half-written file and mistake a live lock for corruption.
 function tryCreate(lp: string, canonicalVault: string): boolean {
+  const bootId = getCurrentBootId();
   const info: LockInfo = {
     pid: process.pid,
     host: os.hostname(),
     startedAt: Date.now(),
+    ...(bootId ? { bootId } : {}),
     nonce: crypto.randomUUID(),
     vault: canonicalVault,
   };

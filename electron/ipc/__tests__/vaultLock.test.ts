@@ -13,6 +13,7 @@ import {
   releaseVaultLock,
   lockPathFor,
   setLockDirForTests,
+  setBootIdForTests,
 } from "../vaultLock";
 
 describe("vaultLock machine-local locking", () => {
@@ -26,11 +27,13 @@ describe("vaultLock machine-local locking", () => {
     vaultDir = path.join(tmpRoot, "vault");
     fs.mkdirSync(vaultDir, { recursive: true });
     setLockDirForTests(lockDir);
+    setBootIdForTests("boot-current-1");
   });
 
   afterEach(() => {
     releaseVaultLock(vaultDir);
     setLockDirForTests(null);
+    setBootIdForTests(undefined);
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
@@ -60,7 +63,11 @@ describe("vaultLock machine-local locking", () => {
 
   it("maps symlinked and canonical vault paths to the exact same lock file", () => {
     const symlinkVault = path.join(tmpRoot, "vault-link");
-    fs.symlinkSync(vaultDir, symlinkVault, "dir");
+    fs.symlinkSync(
+      vaultDir,
+      symlinkVault,
+      process.platform === "win32" ? "junction" : "dir",
+    );
 
     expect(lockPathFor(symlinkVault)).toBe(lockPathFor(vaultDir));
     expect(acquireVaultLock(symlinkVault).ok).toBe(true);
@@ -75,7 +82,13 @@ describe("vaultLock machine-local locking", () => {
     const lp = lockPathFor(vaultDir);
     fs.writeFileSync(
       lp,
-      JSON.stringify({ pid: 999_999_999, host: os.hostname(), startedAt: Date.now(), nonce: "dead-1" }),
+      JSON.stringify({
+        pid: 999_999_999,
+        host: os.hostname(),
+        startedAt: Date.now(),
+        bootId: "boot-current-1",
+        nonce: "dead-1",
+      }),
       "utf-8",
     );
 
@@ -84,15 +97,20 @@ describe("vaultLock machine-local locking", () => {
     expect(res.reclaimed).toBe(true);
   });
 
-  it("reclaims stale locks predating OS boot even if the PID was recycled to a live process", () => {
+  it("reclaims stale locks from a previous boot even if the PID was recycled to a live process", () => {
     fs.mkdirSync(lockDir, { recursive: true });
     const lp = lockPathFor(vaultDir);
-    const beforeBoot = Date.now() - Math.max(os.uptime(), 60) * 1000 - 60_000;
     // Use parent PID (guaranteed alive, distinct from process.pid)
     const liveOtherPid = process.ppid > 0 && process.ppid !== process.pid ? process.ppid : 1;
     fs.writeFileSync(
       lp,
-      JSON.stringify({ pid: liveOtherPid, host: os.hostname(), startedAt: beforeBoot, nonce: "preboot-1" }),
+      JSON.stringify({
+        pid: liveOtherPid,
+        host: os.hostname(),
+        startedAt: Date.now(),
+        bootId: "boot-previous-0",
+        nonce: "preboot-1",
+      }),
       "utf-8",
     );
 
@@ -101,13 +119,21 @@ describe("vaultLock machine-local locking", () => {
     expect(res.reclaimed).toBe(true);
   });
 
-  it("refuses acquisition when held by another live process started after boot on this host", () => {
+  it("never reclaims a live same-host owner due to wall-clock steps when bootId matches", () => {
     fs.mkdirSync(lockDir, { recursive: true });
     const lp = lockPathFor(vaultDir);
     const liveOtherPid = process.ppid > 0 && process.ppid !== process.pid ? process.ppid : 1;
+    // Simulate a huge forward wall-clock / NTP step (startedAt looks 1 year in the past)
+    const ancientWallClock = Date.now() - 365 * 24 * 60 * 60 * 1000;
     fs.writeFileSync(
       lp,
-      JSON.stringify({ pid: liveOtherPid, host: os.hostname(), startedAt: Date.now(), nonce: "live-1" }),
+      JSON.stringify({
+        pid: liveOtherPid,
+        host: os.hostname(),
+        startedAt: ancientWallClock,
+        bootId: "boot-current-1",
+        nonce: "live-1",
+      }),
       "utf-8",
     );
 
