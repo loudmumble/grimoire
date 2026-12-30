@@ -12,8 +12,9 @@ import { useEffect, useState } from "react";
 import { useStore, type Note } from "@/store";
 import { getMarkdownForNote } from "@/components/editor/editorViewRef";
 import { cleanContent } from "@/lib/cleanContent";
-import { readNote } from "@/lib/vault";
+import { readNote, writeNote } from "@/lib/vault";
 import { invoke } from "@/lib/bridge";
+import { isUntitledNotePath, replaceUntitledHeading } from "@/lib/noteTitleSync";
 import type { NoteMeta } from "@/lib/noteMeta";
 
 /**
@@ -84,16 +85,43 @@ export async function renameNoteAndLinks(
   note: Note,
   newPath: string,
   newTitle: string,
+  opts?: { syncUntitledHeading?: boolean },
 ): Promise<{ failed: string[]; linkScanError?: string }> {
   const { renameNoteWithLinkUpdate } = await import("@/lib/vault");
+  const shouldSyncHeading = Boolean(opts?.syncUntitledHeading && isUntitledNotePath(note.path) && !isUntitledNotePath(newPath));
+  if (shouldSyncHeading) {
+    commitLiveEditorContent(note.id);
+    useStore.getState().flushPendingContent();
+  }
   const s = useStore.getState();
-  return renameNoteWithLinkUpdate(
+  const result = await renameNoteWithLinkUpdate(
     vaultPath, note.path, newPath, note.title, newTitle,
     s.notes, s.autoUpdateLinks,
     applyNoteContentChange,
     (n) => getLiveNoteContent(vaultPath, n),
     () => useStore.getState().renameNote(note.id, newPath, newTitle, newPath),
   );
+  if (shouldSyncHeading && useStore.getState().vaultPath === vaultPath) {
+    try {
+      const after = useStore.getState();
+      const wasUnsaved = after.unsavedNoteIds.has(newPath);
+      const currentContent = after.loadedNoteIds.has(newPath) && after.noteContent.has(newPath)
+        ? after.noteContent.get(newPath)!
+        : await readNote(vaultPath, newPath);
+      const synced = replaceUntitledHeading(currentContent, newTitle);
+      if (synced !== null) {
+        await writeNote(vaultPath, newPath, synced);
+        if (useStore.getState().vaultPath === vaultPath) {
+          applyNoteContentChange(newPath, synced);
+          useStore.getState().setNoteMetaFromContent(newPath, synced);
+          if (!wasUnsaved) useStore.getState().markSaved(newPath);
+        }
+      }
+    } catch (err) {
+      console.warn(`Could not sync # Untitled heading in "${newPath}":`, err);
+    }
+  }
+  return result;
 }
 
 /** The warning to show after a rename/move whose link repair was incomplete, or null. */

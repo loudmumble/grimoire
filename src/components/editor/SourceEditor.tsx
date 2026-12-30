@@ -63,6 +63,8 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
   })));
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const noteIdRef = useRef(noteId);
+  noteIdRef.current = noteId;
   const onChangeRef = useRef(onChange);
   const lastExternalContent = useRef(content);
   const lineNumCompartment = useRef(new Compartment());
@@ -71,6 +73,13 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
   const spellCompartment = useRef(new Compartment());
 
   useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    registerCmEditorViewForNote(noteId, view);
+    return () => { unregisterCmEditorViewForNote(noteId, view); };
+  }, [noteId]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -164,12 +173,12 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
 
     viewRef.current = view;
     setActiveCmEditorView(view);
-    registerCmEditorViewForNote(noteId, view);
+    registerCmEditorViewForNote(noteIdRef.current, view);
 
     let lastScrollTop = view.scrollDOM.scrollTop;
     const onScroll = () => {
       lastScrollTop = view.scrollDOM.scrollTop;
-      saveNoteViewport(noteId, { scrollTop: lastScrollTop });
+      saveNoteViewport(noteIdRef.current, { scrollTop: lastScrollTop });
     };
     view.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
 
@@ -202,12 +211,12 @@ export default function SourceEditor({ noteId, content, onChange }: SourceEditor
       view.dom.removeEventListener("paste", onPaste);
       view.dom.removeEventListener("focusin", onFocusIn);
       const anchor = view.state.selection.main.anchor;
-      saveSourceCursor(noteId, anchor);
-      saveNoteViewport(noteId, {
+      saveSourceCursor(noteIdRef.current, anchor);
+      saveNoteViewport(noteIdRef.current, {
         scrollTop: view.scrollDOM.scrollTop > 0 ? view.scrollDOM.scrollTop : lastScrollTop,
         cursorPos: anchor,
       });
-      unregisterCmEditorViewForNote(noteId, view);
+      unregisterCmEditorViewForNote(noteIdRef.current, view);
       if (getActiveCmEditorView() === view) setActiveCmEditorView(null);
       view.destroy();
       viewRef.current = null;

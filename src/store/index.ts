@@ -1052,8 +1052,14 @@ export const useStore = create<GrimoireState>()(
           const nextMeta = new Map(s.noteMeta);
           const oldMeta = nextMeta.get(oldId);
           if (oldMeta) { nextMeta.delete(oldId); nextMeta.set(newId, oldMeta); }
+          const nextExternalVersions = { ...s.externalVersions };
+          if (oldId in nextExternalVersions) {
+            nextExternalVersions[newId] = nextExternalVersions[oldId];
+            delete nextExternalVersions[oldId];
+          }
           return {
             noteMeta: nextMeta,
+            externalVersions: nextExternalVersions,
             notes: s.notes.map((n) =>
               n.id === oldId ? { ...n, id: newId, path: newPath, title: newTitle, updatedAt: Date.now(), content: oldContent ?? n.content } : n
             ),
@@ -1061,6 +1067,8 @@ export const useStore = create<GrimoireState>()(
             loadedNoteIds: nextLoaded,
             activeNoteId: s.activeNoteId === oldId ? newId : s.activeNoteId,
             splitNoteId: s.splitNoteId === oldId ? newId : s.splitNoteId,
+            pendingRenameNoteId: s.pendingRenameNoteId === oldId ? null : s.pendingRenameNoteId,
+            pendingScrollNoteId: s.pendingScrollNoteId === oldId ? newId : s.pendingScrollNoteId,
             readOnlyNoteIds: s.readOnlyNoteIds.map((rid) => (rid === oldId ? newId : rid)),
             starredNoteIds: s.starredNoteIds.map((sid) => (sid === oldId ? newId : sid)),
             openTabs: s.openTabs.map((tid) => (tid === oldId ? newId : tid)),

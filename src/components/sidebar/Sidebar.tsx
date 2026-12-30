@@ -20,6 +20,7 @@ import { isMobilePlatform, createCanvasInFolder } from "@/lib/noteActions";
 import { opensInGrimoire, buildRenamedPath } from "@/lib/fileTypes";
 import { compareNames, sortNotes, type SortOrder } from "@/lib/sort";
 import { getLiveNoteContent, renameNoteAndLinks, linkRepairWarning } from "@/lib/liveContent";
+import { ancestorFolderPaths, shouldKeepNoteUnfiltered } from "@/lib/noteTitleSync";
 import { parseFrontmatterProps, serialiseFrontmatterProps } from "@/lib/frontmatter";
 import ContextMenu, { MenuItemDef } from "@/components/ContextMenu";
 import { appPrompt, appConfirm, appAlert } from "@/components/ui/AppDialog";
@@ -491,6 +492,7 @@ const FlatFolderTree = React.memo(function FlatFolderTree({
   tree,
   expandedFolders,
   activeNoteId,
+  revealNoteId,
   noteItemProps,
   onNewNoteInFolder,
   vaultPath,
@@ -506,6 +508,7 @@ const FlatFolderTree = React.memo(function FlatFolderTree({
   tree: FolderNode;
   expandedFolders: string[];
   activeNoteId: string | null;
+  revealNoteId?: string | null;
   noteItemProps: (note: Note) => React.ComponentProps<typeof NoteItem>;
   onNewNoteInFolder: (folderPath: string) => void;
   vaultPath: string | null;
@@ -535,6 +538,23 @@ const FlatFolderTree = React.memo(function FlatFolderTree({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  useEffect(() => {
+    if (!revealNoteId) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const idx = rows.findIndex((r) => r.type === "note" && r.note?.id === revealNoteId);
+    if (idx === -1) return;
+    const rowTop = idx * TREE_ROW_HEIGHT;
+    const rowBottom = rowTop + TREE_ROW_HEIGHT;
+    const viewTop = el.scrollTop;
+    const viewBottom = viewTop + (el.clientHeight || containerHeight);
+    if (rowTop < viewTop || rowBottom > viewBottom) {
+      const nextTop = Math.max(0, rowTop - Math.floor((el.clientHeight || containerHeight) / 3));
+      el.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    }
+  }, [revealNoteId, rows, containerHeight]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -879,6 +899,7 @@ const NoteItem = React.memo(function NoteItem({
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [hovered, setHovered] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const committedRef = useRef(false);
   const showNoteHealth = useStore((s) => s.showNoteHealth);
   const meta = useStore((s) => (showNoteHealth ? s.noteMeta.get(note.id) : undefined));
   const health = showNoteHealth && note.path.toLowerCase().endsWith(".md") ? computeNoteHealth(note, meta) : null;
@@ -886,6 +907,7 @@ const NoteItem = React.memo(function NoteItem({
   // Auto-enter rename mode for newly created notes
   useEffect(() => {
     if (autoRename && !renaming) {
+      committedRef.current = false;
       setRenameDraft(note.title);
       setRenaming(true);
     }
@@ -893,16 +915,26 @@ const NoteItem = React.memo(function NoteItem({
 
   useEffect(() => {
     if (renaming) {
+      committedRef.current = false;
       inputRef.current?.focus();
       inputRef.current?.select();
     }
   }, [renaming]);
 
   function commitRename() {
+    if (committedRef.current) return;
+    committedRef.current = true;
     const trimmed = renameDraft.trim();
     if (trimmed && trimmed !== note.title) {
       onRename?.(note, trimmed);
     }
+    setRenaming(false);
+    onRenameCommitted?.();
+  }
+
+  function cancelRename() {
+    if (committedRef.current) return;
+    committedRef.current = true;
     setRenaming(false);
     onRenameCommitted?.();
   }
@@ -932,6 +964,7 @@ const NoteItem = React.memo(function NoteItem({
       gitItems,
       onMakeCopy: () => onMakeCopy(note),
       onRenameInline: () => {
+        committedRef.current = false;
         setRenameDraft(note.title || "Untitled");
         setRenaming(true);
       },
@@ -947,8 +980,8 @@ const NoteItem = React.memo(function NoteItem({
           value={renameDraft}
           onChange={(e) => setRenameDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") commitRename();
-            if (e.key === "Escape") setRenaming(false);
+            if (e.key === "Enter") { e.preventDefault(); commitRename(); }
+            if (e.key === "Escape") { e.preventDefault(); cancelRename(); }
           }}
           onBlur={commitRename}
         />
@@ -1018,7 +1051,15 @@ const NoteItem = React.memo(function NoteItem({
 
 const ITEM_HEIGHT = 28; // approximate px height per NoteItem
 
-function VirtualNoteList({ notes, renderNote }: { notes: Note[]; renderNote: (note: Note) => React.ReactNode }) {
+function VirtualNoteList({
+  notes,
+  renderNote,
+  revealNoteId,
+}: {
+  notes: Note[];
+  renderNote: (note: Note) => React.ReactNode;
+  revealNoteId?: string | null;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [containerHeight, setContainerHeight] = useState(600);
@@ -1032,6 +1073,23 @@ function VirtualNoteList({ notes, renderNote }: { notes: Note[]; renderNote: (no
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  useEffect(() => {
+    if (!revealNoteId || notes.length <= 50) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const idx = notes.findIndex((n) => n.id === revealNoteId);
+    if (idx === -1) return;
+    const rowTop = idx * ITEM_HEIGHT;
+    const rowBottom = rowTop + ITEM_HEIGHT;
+    const viewTop = el.scrollTop;
+    const viewBottom = viewTop + (el.clientHeight || containerHeight);
+    if (rowTop < viewTop || rowBottom > viewBottom) {
+      const nextTop = Math.max(0, rowTop - Math.floor((el.clientHeight || containerHeight) / 3));
+      el.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    }
+  }, [revealNoteId, notes, containerHeight]);
 
   // For small lists, skip virtualization but still provide a scroll container
   // so vaults with 18–50 notes are not clipped by the parent overflow:hidden.
@@ -1431,28 +1489,38 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
     [folders, showHiddenFolders]
   );
 
+  const effectiveActiveId = activeTabId ?? activeNoteId;
+
   // Sidebar quicksearch: supports title/filename, path:<prefix>, and #<tag>.
   // Full-text vault search (with regex/operators) lives in Ctrl+Shift+F.
+  // Newly created notes remain unfiltered until their filename is set so the
+  // user can see and rename them in the tree/list even with an active search.
   const filtered = useMemo(() => {
     if (!debouncedSearch) return visibleNotes;
     const raw = debouncedSearch.trim().toLowerCase();
     if (!raw) return visibleNotes;
     if (raw.startsWith("path:")) {
       const prefix = raw.slice(5).trim();
-      return visibleNotes.filter((n) => n.path.toLowerCase().startsWith(prefix) || n.path.toLowerCase().includes(prefix));
+      return visibleNotes.filter((n) =>
+        shouldKeepNoteUnfiltered(n, pendingRenameNoteId, effectiveActiveId) ||
+        n.path.toLowerCase().startsWith(prefix) ||
+        n.path.toLowerCase().includes(prefix)
+      );
     }
     if (raw.startsWith("#")) {
       const tagNeedle = raw.slice(1).trim();
       return visibleNotes.filter((n) => {
+        if (shouldKeepNoteUnfiltered(n, pendingRenameNoteId, effectiveActiveId)) return true;
         const metaTags = noteMeta.get(n.id)?.tags ?? [];
         return n.tags.some((t) => t.toLowerCase() === tagNeedle) || metaTags.some((t) => t.toLowerCase() === tagNeedle);
       });
     }
     return visibleNotes.filter((n) => {
+      if (shouldKeepNoteUnfiltered(n, pendingRenameNoteId, effectiveActiveId)) return true;
       const filename = (n.path.split("/").pop() ?? "").toLowerCase();
       return n.title.toLowerCase().includes(raw) || filename.includes(raw);
     });
-  }, [debouncedSearch, visibleNotes, noteMeta]);
+  }, [debouncedSearch, visibleNotes, noteMeta, pendingRenameNoteId, effectiveActiveId]);
 
   const sortedFiltered = useMemo(() => sortNotes(filtered, sortOrder), [filtered, sortOrder]);
   const starredNotes = useMemo(() => {
@@ -1506,7 +1574,7 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
       return;
     }
     try {
-      const warning = linkRepairWarning("Renamed", await renameNoteAndLinks(vaultPath, note, newPath, newTitle));
+      const warning = linkRepairWarning("Renamed", await renameNoteAndLinks(vaultPath, note, newPath, newTitle, { syncUntitledHeading: true }));
       if (warning) await appAlert(warning);
     } catch (err) {
       console.error("Failed to rename note:", err);
@@ -1531,7 +1599,7 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
     const note: Note = { id, title: "Untitled", content, path: id, tags: [], createdAt: now, updatedAt: now, wordCount: 0 };
     await writeNote(vaultPath, id, content).catch(console.error);
     addNote(note);
-    useStore.getState().ensureFoldersExpanded([folderPath]);
+    useStore.getState().ensureFoldersExpanded(ancestorFolderPaths(folderPath));
     setPendingRenameNoteId(id);
     openNoteRespectingSetting(id);
   }
@@ -1594,7 +1662,6 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
     addNote(newNote);
   }
 
-  const effectiveActiveId = activeTabId ?? activeNoteId;
   const noteItemProps = (note: Note) => ({
     note, active: note.id === effectiveActiveId,
     autoRename: pendingRenameNoteId === note.id,
@@ -1812,7 +1879,11 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
                 </button>
               </div>
               <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-                <VirtualNoteList notes={sortedFiltered} renderNote={(note) => <NoteItem key={note.id} {...noteItemProps(note)} />} />
+                <VirtualNoteList
+                  notes={sortedFiltered}
+                  revealNoteId={pendingRenameNoteId ?? effectiveActiveId}
+                  renderNote={(note) => <NoteItem key={note.id} {...noteItemProps(note)} />}
+                />
               </div>
             </>
           )
@@ -1872,6 +1943,7 @@ const Sidebar = React.memo(function Sidebar({ onNewNote, onOpenVault, onOpenInNe
                     tree={tree}
                     expandedFolders={expandedFolders}
                     activeNoteId={effectiveActiveId}
+                    revealNoteId={pendingRenameNoteId ?? effectiveActiveId}
                     noteItemProps={noteItemProps}
                     onNewNoteInFolder={handleNewNoteInFolder}
                     vaultPath={vaultPath}

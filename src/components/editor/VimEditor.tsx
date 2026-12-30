@@ -73,6 +73,8 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
   })));
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const noteIdRef = useRef(noteId);
+  noteIdRef.current = noteId;
   const onChangeRef = useRef(onChange);
   const lastExternalContent = useRef(content);
   const wrapCompartment = useRef(new Compartment());
@@ -81,6 +83,13 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
   const lineNumCompartment = useRef(new Compartment());
 
   useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    registerCmEditorViewForNote(noteId, view);
+    return () => { unregisterCmEditorViewForNote(noteId, view); };
+  }, [noteId]);
 
   // Mount editor once
   useEffect(() => {
@@ -156,12 +165,12 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
 
     viewRef.current = view;
     setActiveCmEditorView(view);
-    registerCmEditorViewForNote(noteId, view);
+    registerCmEditorViewForNote(noteIdRef.current, view);
 
     let lastScrollTop = view.scrollDOM.scrollTop;
     const onScroll = () => {
       lastScrollTop = view.scrollDOM.scrollTop;
-      saveNoteViewport(noteId, { scrollTop: lastScrollTop });
+      saveNoteViewport(noteIdRef.current, { scrollTop: lastScrollTop });
     };
     view.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
 
@@ -186,11 +195,11 @@ export default function VimEditor({ noteId, content, onChange }: VimEditorProps)
       view.scrollDOM.removeEventListener("scroll", onScroll);
       view.dom.removeEventListener("paste", onPaste);
       view.dom.removeEventListener("focusin", onFocusIn);
-      saveNoteViewport(noteId, {
+      saveNoteViewport(noteIdRef.current, {
         scrollTop: view.scrollDOM.scrollTop > 0 ? view.scrollDOM.scrollTop : lastScrollTop,
         cursorPos: view.state.selection.main.anchor,
       });
-      unregisterCmEditorViewForNote(noteId, view);
+      unregisterCmEditorViewForNote(noteIdRef.current, view);
       if (getActiveCmEditorView() === view) setActiveCmEditorView(null);
       view.destroy();
       viewRef.current = null;

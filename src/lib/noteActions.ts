@@ -240,7 +240,7 @@ export async function renameNoteWithPrompt(note: Note): Promise<void> {
     return;
   }
   try {
-    const warning = linkRepairWarning("Renamed", await renameNoteAndLinks(st.vaultPath, note, newPath, newTitle));
+    const warning = linkRepairWarning("Renamed", await renameNoteAndLinks(st.vaultPath, note, newPath, newTitle, { syncUntitledHeading: true }));
     if (warning) await appAlert(warning);
   } catch (err) {
     await appAlert(`Couldn't rename "${note.title}": ${err instanceof Error ? err.message : String(err)}`);

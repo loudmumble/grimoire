@@ -12,7 +12,13 @@ import { openNoteInNewWindow as openNoteInNewWindowAction } from "@/lib/noteActi
 import { loadVault, readNote, writeNote as _writeNote, loadSnippets } from "@/lib/vault";
 import { applyHljsTheme } from "@/lib/hljsTheme";
 import { getActiveEditorView, getEditorViewForNote } from "@/components/editor/editorViewRef";
-import { commitLiveEditorContent, getLiveNoteContent, refreshVaultMeta, installMetaBackfill } from "@/lib/liveContent";
+import { commitLiveEditorContent, getLiveNoteContent, refreshVaultMeta, installMetaBackfill, renameNoteAndLinks } from "@/lib/liveContent";
+import {
+  ancestorFolderPaths,
+  buildUniqueRenamedPath,
+  extractTitleFromHeading,
+  isUntitledNotePath,
+} from "@/lib/noteTitleSync";
 import { extractNoteMeta, type NoteMeta } from "@/lib/noteMeta";
 import { getActiveCmEditorView, getCmEditorViewForNote } from "@/components/editor/cmEditorViewRef";
 import { TextSelection } from "@milkdown/prose/state";
@@ -46,6 +52,7 @@ const recentSelfWrites = new Map<string, number>();
 // treated as a conflict and spawned a junk ".conflict-…" sidecar on every save.
 const lastWrittenContent = new Map<string, string>();
 const autoIndexTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const autoRenameInFlight = new Set<string>();
 
 async function writeNote(vaultPath: string, notePath: string, content: string) {
   recentSelfWrites.set(notePath, Date.now());
@@ -72,6 +79,53 @@ async function writeNote(vaultPath: string, notePath: string, content: string) {
     );
   }
   return res;
+}
+
+/**
+ * If a newly created `Untitled*.md` note now has a non-default `# Heading` on
+ * save, rename it on disk (collision-safe) and update the store while
+ * suppressing watcher echoes. Returns the resulting noteId (new or unchanged).
+ */
+async function maybeAutoRenameUntitledNote(
+  vp: string,
+  noteId: string,
+  savedContent: string,
+): Promise<string> {
+  if (!vp || !noteId || autoRenameInFlight.has(noteId)) return noteId;
+  const state = useStore.getState();
+  if (state.vaultPath !== vp) return noteId;
+  const note = state.notes.find((n) => n.id === noteId);
+  if (!note || !isUntitledNotePath(note.path)) return noteId;
+
+  const desiredTitle = extractTitleFromHeading(savedContent);
+  if (!desiredTitle) return noteId;
+
+  const { path: newPath, title: newTitle } = buildUniqueRenamedPath(
+    note.path,
+    desiredTitle,
+    state.notes.filter((n) => n.id !== note.id).map((n) => n.path),
+  );
+  if (newPath === note.path) return noteId;
+
+  autoRenameInFlight.add(noteId);
+  try {
+    recentSelfWrites.set(note.path, Date.now());
+    recentSelfWrites.set(newPath, Date.now());
+    lastWrittenContent.set(newPath, savedContent);
+    lastWrittenContent.delete(note.path);
+    const oldIdxTimer = autoIndexTimers.get(note.path);
+    if (oldIdxTimer) {
+      clearTimeout(oldIdxTimer);
+      autoIndexTimers.delete(note.path);
+    }
+    await renameNoteAndLinks(vp, note, newPath, newTitle);
+    return newPath;
+  } catch (err) {
+    console.warn(`Auto-rename failed for "${note.path}" -> "${newPath}":`, err);
+    return noteId;
+  } finally {
+    autoRenameInFlight.delete(noteId);
+  }
 }
 
 // Returns true if a conflict sidecar derived from `originalPath` already holds
@@ -610,14 +664,18 @@ function App() {
 
       const currentEffectiveNoteId = state.activeTabId ?? state.activeNoteId;
 
-      const saveForClose = (vault: string, filePath: string, contentToSave: string) =>
-        isHtmlFile(filePath)
-          ? enqueueHtmlWrite(vault, filePath, async () => {
-              await writeHtmlWithConflictCheck(vault, filePath, contentToSave);
-              recentSelfWrites.set(filePath, Date.now());
-              lastWrittenContent.set(filePath, contentToSave);
-            })
-          : writeNote(vault, filePath, contentToSave);
+      const saveForClose = async (vault: string, filePath: string, contentToSave: string) => {
+        if (isHtmlFile(filePath)) {
+          await enqueueHtmlWrite(vault, filePath, async () => {
+            await writeHtmlWithConflictCheck(vault, filePath, contentToSave);
+            recentSelfWrites.set(filePath, Date.now());
+            lastWrittenContent.set(filePath, contentToSave);
+          });
+          return;
+        }
+        await writeNote(vault, filePath, contentToSave);
+        await maybeAutoRenameUntitledNote(vault, filePath, contentToSave);
+      };
 
       if (vp && currentEffectiveNoteId) {
         const note = state.notes.find((n) => n.id === currentEffectiveNoteId);
@@ -1489,7 +1547,7 @@ function App() {
     };
     addNote(note);
     await writeNote(vaultPath, notePath, note.content);
-    useStore.getState().ensureFoldersExpanded([folder]);
+    useStore.getState().ensureFoldersExpanded(ancestorFolderPaths(notePath, true));
     setPendingRenameNoteId(notePath);
     navigateToNote(notePath);
   }
@@ -1613,7 +1671,7 @@ function App() {
     const note = { id: notePath, title, content, path: notePath, tags: [], createdAt: now, updatedAt: now, wordCount: 0 };
     addNote(note);
     await writeNote(vaultPath, notePath, content);
-    useStore.getState().ensureFoldersExpanded([notePath.split("/").slice(0, -1).join("/")]);
+    useStore.getState().ensureFoldersExpanded(ancestorFolderPaths(notePath, true));
     setPendingRenameNoteId(notePath);
     navigateToNote(notePath);
   }
@@ -1924,11 +1982,44 @@ function App() {
         }
         // Another vault opened during the write: this id is now a different note.
         if (useStore.getState().vaultPath !== vaultPath) return;
-        useStore.getState().setNoteMetaFromContent(noteId, contentToSave);
+        const finalId = await maybeAutoRenameUntitledNote(vaultPath, noteId, contentToSave);
+        if (useStore.getState().vaultPath !== vaultPath) return;
+        useStore.getState().setNoteMetaFromContent(finalId, contentToSave);
         // Only clear the dirty flag if nothing new was typed during the write.
         const after = useStore.getState();
         after.flushPendingContent();
-        if (useStore.getState().noteContent.get(noteId) === contentToSave) markSaved(noteId);
+        const latestContent = useStore.getState().noteContent.get(finalId);
+        if (latestContent === contentToSave) {
+          markSaved(finalId);
+        } else if (finalId !== noteId && latestContent !== undefined) {
+          // User kept typing while the auto-rename was in flight: migrate any
+          // timer queued under the old noteId to the renamed noteId.
+          const staleTimer = saveTimers.current.get(noteId);
+          if (staleTimer) {
+            clearTimeout(staleTimer);
+            saveTimers.current.delete(noteId);
+          }
+          if (!saveTimers.current.has(finalId)) {
+            const followUp = setTimeout(async () => {
+              saveTimers.current.delete(finalId);
+              const st = useStore.getState();
+              st.flushPendingContent();
+              const nextContent = useStore.getState().noteContent.get(finalId);
+              const curNote = useStore.getState().notes.find((n) => n.id === finalId);
+              if (!curNote || nextContent === undefined || useStore.getState().vaultPath !== vaultPath) return;
+              try {
+                await writeNote(vaultPath, curNote.path, nextContent);
+                if (useStore.getState().vaultPath !== vaultPath) return;
+                useStore.getState().setNoteMetaFromContent(finalId, nextContent);
+                useStore.getState().flushPendingContent();
+                if (useStore.getState().noteContent.get(finalId) === nextContent) markSaved(finalId);
+              } catch (err) {
+                console.error(`Auto-save failed for ${curNote.path}:`, err);
+              }
+            }, autoSaveInterval);
+            saveTimers.current.set(finalId, followUp);
+          }
+        }
       }, autoSaveInterval);
       saveTimers.current.set(noteId, timer);
     },
@@ -1969,8 +2060,12 @@ function App() {
         addToastRef.current?.(`Couldn't save "${note.title}": ${err instanceof Error ? err.message : String(err)}`, "error", 8000);
         return;
       }
-      useStore.getState().setNoteMetaFromContent(effectiveNoteId, content);
-      markSaved(effectiveNoteId);
+      if (useStore.getState().vaultPath !== vaultPath) return;
+      const finalId = await maybeAutoRenameUntitledNote(vaultPath, effectiveNoteId, content);
+      if (useStore.getState().vaultPath !== vaultPath) return;
+      useStore.getState().setNoteMetaFromContent(finalId, content);
+      useStore.getState().flushPendingContent();
+      if (useStore.getState().noteContent.get(finalId) === content) markSaved(finalId);
     }
   }, [effectiveNoteId, vaultPath, updateNote, markSaved]);
 

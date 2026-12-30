@@ -4,7 +4,9 @@ export interface NoteViewportState {
 }
 
 const MAX_VIEWPORT_ENTRIES = 200;
+const MAX_RENAME_HISTORY = 50;
 const noteViewports = new Map<string, NoteViewportState>();
+const recentRenames = new Map<string, string>();
 
 /**
  * Save a note's scroll position (and optional cursor offset) in an in-memory
@@ -40,14 +42,27 @@ export function getNoteViewport(noteId: string): NoteViewportState | undefined {
 
 export function remapNoteViewport(oldNoteId: string, newNoteId: string): void {
   if (!oldNoteId || !newNoteId || oldNoteId === newNoteId) return;
+  recentRenames.delete(oldNoteId);
+  recentRenames.set(oldNoteId, newNoteId);
+  if (recentRenames.size > MAX_RENAME_HISTORY) {
+    const oldest = recentRenames.keys().next().value;
+    if (oldest !== undefined) recentRenames.delete(oldest);
+  }
   const existing = noteViewports.get(oldNoteId);
   if (!existing) return;
   noteViewports.delete(oldNoteId);
   noteViewports.set(newNoteId, existing);
 }
 
+/** True when `oldNoteId` was recently renamed directly to `newNoteId`. */
+export function isRenamedFrom(oldNoteId: string, newNoteId: string): boolean {
+  if (!oldNoteId || !newNoteId || oldNoteId === newNoteId) return false;
+  return recentRenames.get(oldNoteId) === newNoteId;
+}
+
 export function clearNoteViewports(): void {
   noteViewports.clear();
+  recentRenames.clear();
 }
 
 export interface ScrollRestoreOptions {

@@ -70,7 +70,7 @@ import {
   getEditorViewForNote,
 } from "./editorViewRef";
 import { cleanContent } from "@/lib/cleanContent";
-import { saveNoteViewport, getNoteViewport, scheduleScrollRestore } from "@/lib/noteViewport";
+import { saveNoteViewport, getNoteViewport, isRenamedFrom, scheduleScrollRestore } from "@/lib/noteViewport";
 
 // preset-commonmark's emphasis-star/strong input rules lack CommonMark flanking
 // checks ("5 * 3 * 2" italicized " 3 ") — swap for strict versions.
@@ -1110,6 +1110,8 @@ function MilkdownEditor({
   const activeNoteIdRef = useRef<string>(contentReady ? noteId : "");
   const loadedDocKeyRef = useRef<string | null>(contentReady ? `${noteId}:${externalVersion}` : null);
   const suppressListenerRef = useRef(false);
+  const isHiddenRef = useRef(isHidden);
+  isHiddenRef.current = isHidden;
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const imageEmbedPlugin = useMemo(() => makeImageEmbedPlugin(vaultPathRef, mediaAutoplayRef, noteFolderRef), []);
@@ -1237,10 +1239,23 @@ function MilkdownEditor({
       activeNoteIdRef.current = noteId;
       return;
     }
+    const prevNoteId = activeNoteIdRef.current;
+    if (
+      prevNoteId &&
+      prevNoteId !== noteId &&
+      loadedDocKeyRef.current === `${prevNoteId}:${externalVersion}` &&
+      isRenamedFrom(prevNoteId, noteId)
+    ) {
+      // In-place rename of the currently open note (e.g. auto-renaming
+      // Untitled.md from its H1 heading on save): keep the live ProseMirror
+      // document, cursor, selection, focus, and undo history intact.
+      loadedDocKeyRef.current = docKey;
+      activeNoteIdRef.current = noteId;
+      return;
+    }
     try {
       const editor = getEditor();
       const view = editor.ctx.get(editorViewCtx);
-      const prevNoteId = activeNoteIdRef.current;
       if (prevNoteId && prevNoteId !== noteId) {
         const scrollEl = scrollContainerRef.current;
         saveNoteViewport(prevNoteId, {
@@ -1272,7 +1287,7 @@ function MilkdownEditor({
       if (scrollContainerRef.current && !getNoteViewport(noteId)) {
         scrollContainerRef.current.scrollTop = 0;
       }
-      if (body.startsWith("# Untitled")) {
+      if (!isHiddenRef.current && body.startsWith("# Untitled")) {
         selectUntitledHeading(view);
       }
     } catch (err) {
@@ -1897,11 +1912,27 @@ export default function GrimoireEditor({
     setCtxMenu(null);
   }, []);
 
+  // Keep SourceEditor / VimEditor mounted across in-place renames (same
+  // externalVersion) so cursor, focus, and undo history are preserved when
+  // auto-renaming Untitled.md on save.
+  const cmSessionRef = useRef({ noteId, externalVersion, session: 0 });
+  if (cmSessionRef.current.noteId !== noteId || cmSessionRef.current.externalVersion !== externalVersion) {
+    const sameDocRename =
+      cmSessionRef.current.externalVersion === externalVersion &&
+      isRenamedFrom(cmSessionRef.current.noteId, noteId);
+    cmSessionRef.current = {
+      noteId,
+      externalVersion,
+      session: sameDocRename ? cmSessionRef.current.session : cmSessionRef.current.session + 1,
+    };
+  }
+  const cmEditorKey = `cm-${cmSessionRef.current.session}`;
+
   // Vim mode: completely separate editor — keep as early return. Locked notes
   // and Reading mode fall through to the read-only view below; Vim used to
   // ignore both, so typing in a locked note was silently discarded (P1-10).
   if (vimMode && !isReadOnly && !isSourceMode) {
-    return <React.Suspense fallback={null}><VimEditor key={`${noteId}:${externalVersion}`} noteId={noteId} content={content} onChange={onChange} /></React.Suspense>;
+    return <React.Suspense fallback={null}><VimEditor key={cmEditorKey} noteId={noteId} content={content} onChange={onChange} /></React.Suspense>;
   }
 
   // Unified return: reading, source, and edit modes share a single MilkdownProvider
@@ -1954,7 +1985,7 @@ export default function GrimoireEditor({
             )}
             <AIFloatingToolbar containerRef={editorContainerRef} />
             <div style={{ display: "flex", flex: 1, overflow: "hidden", overflowX: "clip" }}>
-              <React.Suspense fallback={null}><SourceEditor key={`${noteId}:${externalVersion}`} noteId={noteId} content={content} onChange={onChange} /></React.Suspense>
+              <React.Suspense fallback={null}><SourceEditor key={cmEditorKey} noteId={noteId} content={content} onChange={onChange} /></React.Suspense>
               {showPreview && (
                 <div style={{ flex: 1, minWidth: 0, position: "relative", display: "flex", flexDirection: "column", overflow: "hidden", borderLeft: "1px solid var(--overlay)" }}>
                   <button

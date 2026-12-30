@@ -3,6 +3,7 @@ import {
   saveNoteViewport,
   getNoteViewport,
   remapNoteViewport,
+  isRenamedFrom,
   clearNoteViewports,
   scheduleScrollRestore,
 } from "../noteViewport";
@@ -31,11 +32,17 @@ describe("noteViewport", () => {
     expect(getNoteViewport("notes/beta.md")).toEqual({ scrollTop: 0, cursorPos: undefined });
   });
 
-  it("remaps saved viewport when a note is renamed", () => {
+  it("remaps saved viewport and records rename mapping when a note is renamed", () => {
     saveNoteViewport("old.md", { scrollTop: 612, cursorPos: 90 });
     remapNoteViewport("old.md", "new.md");
     expect(getNoteViewport("old.md")).toBeUndefined();
     expect(getNoteViewport("new.md")).toEqual({ scrollTop: 612, cursorPos: 90 });
+    expect(isRenamedFrom("old.md", "new.md")).toBe(true);
+    expect(isRenamedFrom("old.md", "other.md")).toBe(false);
+
+    // Records rename mapping even when no prior viewport was saved
+    remapNoteViewport("Untitled.md", "My Title.md");
+    expect(isRenamedFrom("Untitled.md", "My Title.md")).toBe(true);
   });
 
   it("evicts oldest entries beyond the LRU cap", () => {
