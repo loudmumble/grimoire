@@ -815,8 +815,11 @@ function App() {
       if (!lock || !lock.ok) {
         setLockedVaultPath("");
         useStore.getState().setVaultLoading(false);
+        const ownerDetail = lock?.heldBy
+          ? ` (PID ${lock.heldBy.pid}${lock.heldBy.host ? ` on ${lock.heldBy.host}` : ""})`
+          : "";
         addToastRef.current?.(
-          `"${useStore.getState().vaultName || lockedVault}" is already open in another Grimoire window — close it there first.`,
+          `"${useStore.getState().vaultName || lockedVault}" is already open in another Grimoire window${ownerDetail} — close it there first.`,
           "error",
           9000,
         );
