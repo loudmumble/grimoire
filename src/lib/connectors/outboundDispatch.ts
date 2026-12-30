@@ -57,10 +57,13 @@ function simpleHash(input: string): string {
 const autoTriggeredHashes = new Map<string, string>();
 /** Tracks currently in-flight auto-tag dispatches to suppress concurrent duplicate sends while allowing retry on failure. */
 const autoTriggeredInFlight = new Set<string>();
+/** Monotonic sequence per dedupeKey so older out-of-order completions cannot overwrite a newer delivered hash. */
+const autoTriggeredSeq = new Map<string, number>();
 
 export function clearAutoTriggerCache(): void {
   autoTriggeredHashes.clear();
   autoTriggeredInFlight.clear();
+  autoTriggeredSeq.clear();
 }
 
 /**
@@ -244,13 +247,15 @@ export async function triggerAutoTagWebhooks(
     const inFlightKey = `${dedupeKey}::${contentHash}`;
     if (autoTriggeredHashes.get(dedupeKey) === contentHash) continue;
     if (autoTriggeredInFlight.has(inFlightKey)) continue;
+    const seq = (autoTriggeredSeq.get(dedupeKey) ?? 0) + 1;
+    autoTriggeredSeq.set(dedupeKey, seq);
     autoTriggeredInFlight.add(inFlightKey);
     void sendNoteToOutboundTarget(note, target, {
       skipPrivatePrompt: true,
       contentOverride: savedContent,
     })
       .then((outcome) => {
-        if (outcome.ok) {
+        if (outcome.ok && autoTriggeredSeq.get(dedupeKey) === seq) {
           autoTriggeredHashes.set(dedupeKey, contentHash);
         }
       })

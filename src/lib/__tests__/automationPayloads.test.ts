@@ -88,6 +88,9 @@ describe("extractNoteShareData", () => {
       "First summary paragraph with [docs](https://example.com/docs).\n\nSecond summary paragraph.",
     );
     expect(data.plainText).toContain("docs (https://example.com/docs)");
+
+    const withBareCr = "# Intro\rwith bare cr\n\n## Summary\n\nFound after bare CR.\n\n## Next\n\nTail";
+    expect(extractNoteShareData(withBareCr, "Intro", "Intro.md").summary).toBe("Found after bare CR.");
   });
 });
 

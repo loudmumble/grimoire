@@ -68,7 +68,10 @@ export async function setSecret(
   }
   if (isDesktopElectron()) {
     try {
-      await invoke("secrets:set", { key, value });
+      const ok = await invoke<boolean | undefined>("secrets:set", { key, value });
+      if (ok === false && opts?.throwOnError) {
+        throw new Error(`Failed to save "${key}" to safeStorage`);
+      }
       return;
     } catch (err) {
       console.warn(`[secrets] Failed to save "${key}" to safeStorage:`, err);

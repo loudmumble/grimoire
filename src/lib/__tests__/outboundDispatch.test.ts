@@ -95,4 +95,30 @@ describe("outboundDispatch triggerAutoTagWebhooks", () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(mockInvoke).toHaveBeenCalledTimes(2);
   });
+
+  it("does not let an older out-of-order completion overwrite the newest delivered hash", async () => {
+    const contentA = "# Standup\n\nSnapshot A #share\n";
+    const contentB = "# Standup\n\nSnapshot B #share\n";
+
+    let resolveA!: (val: unknown) => void;
+    let resolveB!: (val: unknown) => void;
+    mockInvoke
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
+
+    await triggerAutoTagWebhooks("/vault", note, contentA);
+    await triggerAutoTagWebhooks("/vault", note, contentB);
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+
+    // B succeeds first, then A succeeds out-of-order later
+    resolveB({ ok: true, status: 200, format: "slack", redactedCount: 0 });
+    await new Promise((r) => setTimeout(r, 10));
+    resolveA({ ok: true, status: 200, format: "slack", redactedCount: 0 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Re-triggering with newest delivered content B must still be skipped
+    await triggerAutoTagWebhooks("/vault", note, contentB);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+  });
 });

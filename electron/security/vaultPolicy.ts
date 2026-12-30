@@ -201,20 +201,23 @@ export function parseNoteProvenance(relPath: string, content: string, policy?: V
   const inExternalFolder = externalFolders.some((f) => pathMatchesFolder(normPath, f));
 
   let trust: NoteTrustTier = "local-authored";
-  if (AI_GENERATED_SOURCES.has(source) || inConsolidated || tags.has("consolidated")) {
+  if (hasExternalMarker) {
+    trust = "external-ingested";
+    const markerSrc = externalMarkerMatch![1].toLowerCase();
+    const normalizedMarker = markerSrc === "local" || markerSrc === "user" ? "external" : markerSrc;
+    if (!source || source === "local" || source === "user" || AI_GENERATED_SOURCES.has(source)) {
+      source = normalizedMarker;
+    }
+  } else if (AI_GENERATED_SOURCES.has(source) || inConsolidated || tags.has("consolidated")) {
     trust = "ai-generated";
     if (!source) source = "ai-consolidated";
   } else if (
-    hasExternalMarker ||
     (source && source !== "local" && source !== "user") ||
     inExternalFolder ||
     EXTERNAL_SOURCES.has(source)
   ) {
     trust = "external-ingested";
-    if (hasExternalMarker && (!source || source === "local" || source === "user")) {
-      const markerSrc = externalMarkerMatch![1].toLowerCase();
-      source = markerSrc === "local" || markerSrc === "user" ? "external" : markerSrc;
-    } else if (!source) {
+    if (!source) {
       const top = normPath.split("/")[0]?.toLowerCase() || "external";
       source = top;
     }

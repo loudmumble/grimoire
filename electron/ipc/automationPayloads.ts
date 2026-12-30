@@ -170,7 +170,7 @@ function findH2SectionOutsideFences(
   let activeFenceLen = 0;
   let found: { headingStart: number; headingEnd: number } | null = null;
 
-  const lineRe = /[^\r\n]*(?:\r?\n|$)/g;
+  const lineRe = /[^\n]*(?:\n|$)/g;
   let m: RegExpExecArray | null;
   while ((m = lineRe.exec(text)) !== null) {
     if (m[0].length === 0) break;

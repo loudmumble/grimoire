@@ -204,6 +204,16 @@ describe("Loopback Webhook Server integration evals", () => {
       includeExternalIngested: true,
     });
     expect(optInDecision.allowed).toBe(true);
+
+    // External marker takes precedence even if the note also has #consolidated / AI-generated provenance
+    const consolidatedWithExternal = `---\nsource: ai-consolidated\ntags: [consolidated]\n---\n\n${diskContent}`;
+    const precedenceDecision = evaluateNoteAccess(
+      "consolidated/digest.md",
+      consolidatedWithExternal,
+      DEFAULT_VAULT_POLICY,
+    );
+    expect(precedenceDecision.allowed).toBe(false);
+    expect(precedenceDecision.provenance.trust).toBe("external-ingested");
   });
 
   it("leaves valid inbox files pending on transient write errors instead of quarantining to .failed/", async () => {
@@ -270,6 +280,25 @@ describe("Loopback Webhook Server integration evals", () => {
     const finalText = fs.readFileSync(dailyPath, "utf-8");
     expect(finalText).toContain("- [ ] Editor Edit");
     expect(finalText).toContain("- [ ] Inbound Task");
+
+    // Lexical path through a symlinked directory shares the same physical lock queue
+    const linkDir = path.join(os.tmpdir(), `grimoire-vault-link-${Date.now()}`);
+    fs.symlinkSync(tmpVault, linkDir, "dir");
+    try {
+      const order: string[] = [];
+      const viaSymlink = enqueueFileWrite(path.join(linkDir, "daily/2026-12-28.md"), async () => {
+        order.push("start-symlink");
+        await new Promise((r) => setTimeout(r, 25));
+        order.push("end-symlink");
+      });
+      const viaReal = enqueueFileWrite(path.join(tmpVault, "daily/2026-12-28.md"), async () => {
+        order.push("start-real");
+      });
+      await Promise.all([viaSymlink, viaReal]);
+      expect(order).toEqual(["start-symlink", "end-symlink", "start-real"]);
+    } finally {
+      fs.rmSync(linkDir, { recursive: true, force: true });
+    }
   });
 
   it("rejects malformed JSON with HTTP 400", async () => {

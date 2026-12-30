@@ -166,4 +166,50 @@ describe("Outbound Webhook Dispatcher", () => {
     expect(errRes.responseSnippet?.length).toBe(200);
     expect(errRes.error).toContain("HTTP 502:");
   });
+
+  it("stops reading at the 4 KiB budget and cancels the response stream before EOF for both ok and error responses", async () => {
+    const runCase = async (status: number) => {
+      let bytesProduced = 0;
+      let cancelled = false;
+      const totalChunks = 64; // 64 KiB total if fully consumed
+      let sentChunks = 0;
+
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sentChunks >= totalChunks) {
+            controller.close();
+            return;
+          }
+          sentChunks++;
+          const chunk = new Uint8Array(1024).fill(status === 200 ? 65 : 69);
+          bytesProduced += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+
+      const res = await sendOutboundWebhook({
+        url: `http://127.0.0.1:${port}/stream`,
+        format: "generic",
+        mode: "full",
+        title: "Stream Test",
+        notePath: "Stream.md",
+        content: "# Stream",
+        allowLocalHttp: true,
+        fetchFn: async () => new Response(stream, { status }),
+      });
+
+      expect(res.ok).toBe(status >= 200 && status < 300);
+      expect(res.responseSnippet?.length).toBe(200);
+      expect(cancelled).toBe(true);
+      // ReadableStream queues 1 initial chunk on construction + reads up to 4 KiB budget, well short of 64 KiB EOF
+      expect(bytesProduced).toBeLessThanOrEqual(8192);
+      expect(sentChunks).toBeLessThan(totalChunks);
+    };
+
+    await runCase(200);
+    await runCase(500);
+  });
 });

@@ -148,6 +148,8 @@ export function registerSystemHandlers(getMainWindow: () => BrowserWindow | null
     }
     if (safeStorage.isEncryptionAvailable()) {
       map[args.key] = "enc:" + safeStorage.encryptString(args.value).toString("base64");
+    } else if (args.key.startsWith("outbound:")) {
+      throw new Error("OS keychain encryption is unavailable; cannot store outbound webhook credentials securely.");
     } else {
       map[args.key] = "b64:" + Buffer.from(args.value, "utf-8").toString("base64");
     }
