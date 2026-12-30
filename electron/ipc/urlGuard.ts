@@ -226,11 +226,18 @@ function decodeContentStream(res: http.IncomingMessage, encodingHeader: string |
 function pinnedNodeRequest(
   targetUrl: URL,
   pinned: { address: string; family: 4 | 6 },
-  init: { method?: string; headers?: Record<string, string>; signal?: AbortSignal },
+  init: { method?: string; headers?: Record<string, string>; body?: string | Buffer; signal?: AbortSignal },
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const isHttps = targetUrl.protocol === "https:";
     const mod = isHttps ? https : http;
+    const bodyBuf = init.body !== undefined
+      ? (Buffer.isBuffer(init.body) ? init.body : Buffer.from(init.body, "utf-8"))
+      : undefined;
+    const reqHeaders: Record<string, string> = { ...(init.headers ?? {}) };
+    if (bodyBuf !== undefined && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === "content-length")) {
+      reqHeaders["Content-Length"] = String(bodyBuf.byteLength);
+    }
     const req = mod.request(
       {
         protocol: targetUrl.protocol,
@@ -238,7 +245,7 @@ function pinnedNodeRequest(
         port: targetUrl.port || (isHttps ? 443 : 80),
         path: `${targetUrl.pathname}${targetUrl.search}`,
         method: init.method ?? "GET",
-        headers: init.headers,
+        headers: reqHeaders,
         signal: init.signal,
         servername: isHttps && net.isIP(targetUrl.hostname) === 0 ? targetUrl.hostname : undefined,
         lookup: (_host, opts, cb) => {
@@ -288,12 +295,17 @@ function pinnedNodeRequest(
       },
     );
     req.on("error", reject);
-    req.end();
+    if (bodyBuf !== undefined) {
+      req.end(bodyBuf);
+    } else {
+      req.end();
+    }
   });
 }
 
 /**
- * Hardened outbound HTTP(S) fetch for external connectors (Calendar ICS & Plaud):
+ * Hardened outbound HTTP(S) fetch for external connectors (Calendar ICS, Plaud,
+ * and Outbound Webhooks):
  *   1. Validates URL scheme and hostname via `assertSafeExternalUrl`.
  *   2. Resolves DNS and rejects private/loopback/link-local IPs, then pins the
  *      socket connection to the validated IP (preventing DNS rebinding / TOCTOU).
@@ -303,26 +315,33 @@ function pinnedNodeRequest(
  */
 export async function safeExternalFetch(
   rawUrl: string,
-  init: { method?: string; headers?: Record<string, string>; signal?: AbortSignal } = {},
+  init: { method?: string; headers?: Record<string, string>; body?: string | Buffer; signal?: AbortSignal } = {},
   opts: { allowLocalHttp?: boolean; fetchFn?: typeof fetch } = {},
 ): Promise<Response> {
   const allowLocalHttp = Boolean(opts.allowLocalHttp);
   const useCustomFetch = Boolean(opts.fetchFn && opts.fetchFn !== fetch);
   let currentUrl = assertSafeExternalUrl(rawUrl, { allowLocalHttp });
   let currentHeaders = init.headers ? { ...init.headers } : undefined;
+  let currentMethod = init.method ?? "GET";
+  let currentBody = init.body;
   let credentialsStripped = false;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const hopInit = {
       ...init,
+      method: currentMethod,
+      body: currentBody,
       headers: credentialsStripped ? stripSensitiveHeaders(currentHeaders) : currentHeaders,
     };
 
     let res: Response;
     if (useCustomFetch && opts.fetchFn) {
       res = await opts.fetchFn(currentUrl.toString(), {
-        method: hopInit.method ?? "GET",
+        method: hopInit.method,
         headers: hopInit.headers,
+        body: hopInit.body !== undefined
+          ? (Buffer.isBuffer(hopInit.body) ? new Uint8Array(hopInit.body) : hopInit.body)
+          : undefined,
         signal: hopInit.signal,
         redirect: "manual",
       });
@@ -348,6 +367,11 @@ export async function safeExternalFetch(
       if (nextUrl.origin !== currentUrl.origin) {
         credentialsStripped = true;
         currentHeaders = stripSensitiveHeaders(currentHeaders);
+      }
+      // RFC 9110: 303 (and 301/302 for POST) switch to GET without body
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod.toUpperCase() === "POST")) {
+        currentMethod = "GET";
+        currentBody = undefined;
       }
       currentUrl = nextUrl;
       continue;

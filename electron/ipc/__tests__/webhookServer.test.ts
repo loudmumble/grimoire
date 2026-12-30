@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { createWebhookServer, type WebhookServerHandle } from "../webhookServer";
+import { createWebhookServer, scanIncomingInbox, type WebhookServerHandle } from "../webhookServer";
 
 describe("Loopback Webhook Server integration evals", () => {
   let tmpVault: string;
@@ -96,6 +96,77 @@ describe("Loopback Webhook Server integration evals", () => {
     const updated = fs.readFileSync(diskPath, "utf-8");
     expect(updated).toContain("Updated AI summary");
     expect(updated).toContain("Remember to follow up with team.");
+  });
+
+  it("appends tasks to daily notes via /api/v1/ingest/daily and deduplicates retries", async () => {
+    const post = () =>
+      fetch(`http://127.0.0.1:${handle.port}/api/v1/ingest/daily`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "task",
+          id: "zap-task-7",
+          date: "2026-12-30",
+          title: "Send invoice",
+          url: "https://example.com/inv/7",
+        }),
+      });
+
+    const r1 = await post();
+    expect(r1.status).toBe(200);
+    const b1 = await r1.json() as { ok: boolean; relativePath: string; created: boolean; skipped?: boolean };
+    expect(b1.relativePath).toBe("daily/2026-12-30.md");
+    expect(b1.created).toBe(true);
+    expect(b1.skipped).toBe(false);
+
+    const r2 = await post();
+    const b2 = await r2.json() as { ok: boolean; skipped?: boolean };
+    expect(b2.skipped).toBe(true);
+
+    const dailyContent = fs.readFileSync(path.join(tmpVault, "daily/2026-12-30.md"), "utf-8");
+    expect(dailyContent).toContain("## Tasks");
+    expect(dailyContent.match(/Send invoice/g)?.length).toBe(1);
+  });
+
+  it("scans universal drop-inbox (.json notes, daily tasks, .txt clips) and quarantines malformed JSON", async () => {
+    const inboxDir = path.join(tmpVault, "inbox/incoming");
+    fs.mkdirSync(inboxDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(inboxDir, "clip.json"),
+      JSON.stringify({
+        id: "clip-1",
+        source: "zapier",
+        folder: "Reading",
+        title: "Local First Software",
+        url: "https://example.com/local-first",
+        content: "Great essay.",
+        tags: "reading, tech",
+      }),
+    );
+    fs.writeFileSync(
+      path.join(inboxDir, "todo.json"),
+      JSON.stringify({
+        action: "task",
+        id: "todo-1",
+        date: "2026-12-30",
+        title: "Buy coffee beans",
+      }),
+    );
+    fs.writeFileSync(path.join(inboxDir, "Quick Thought.txt"), "Plain text note from Zapier Drive drop.");
+    fs.writeFileSync(path.join(inboxDir, "broken.json"), "{not json");
+
+    const res = await scanIncomingInbox(tmpVault, "inbox/incoming", "Inbox", "zapier");
+    expect(res.processed).toBe(3);
+    expect(res.failed).toBe(1);
+    expect(res.notes.some((n) => n.startsWith("Reading/"))).toBe(true);
+    expect(res.notes).toContain("daily/2026-12-30.md");
+    expect(res.notes.some((n) => n.includes("Quick Thought.md"))).toBe(true);
+    expect(fs.existsSync(path.join(inboxDir, ".processed/clip.json"))).toBe(true);
+    expect(fs.existsSync(path.join(inboxDir, ".processed/Quick Thought.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(inboxDir, ".failed/broken.json"))).toBe(true);
   });
 
   it("rejects malformed JSON with HTTP 400", async () => {

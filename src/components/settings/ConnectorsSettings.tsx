@@ -1,9 +1,9 @@
-import { useState, useEffect, useSyncExternalStore } from "react";
-import { RefreshCw, Copy, Check, KeyRound, Mic, Webhook, FolderInput } from "lucide-react";
+import { useState, useEffect, useMemo, useSyncExternalStore } from "react";
+import { RefreshCw, Copy, Check, KeyRound, Mic, Webhook, FolderInput, Send, Plus, Trash2, FolderPlus } from "lucide-react";
 import { useStore } from "@/store";
 import { useShallow } from "zustand/react/shallow";
 import { invoke, getBridge } from "@/lib/bridge";
-import { getSecret, setSecret } from "@/lib/secrets";
+import { getSecret, setSecret, deleteSecret } from "@/lib/secrets";
 import { processAudioInbox } from "@/lib/connectors/audioInbox";
 import {
   recordConnectorActivity,
@@ -17,12 +17,23 @@ import {
   enqueueMeetingWrite,
   plaudSyncLock,
   plaudInboxLock,
+  incomingInboxLock,
   audioInboxLock,
 } from "@/lib/connectors/connectorRuntime";
 import {
   findMatchingRecordingsForMeeting,
   appendRecordingLinksToMeeting,
 } from "@/lib/connectors/meetingLinker";
+import {
+  buildAutomationRecipes,
+  detectWebhookFormat,
+  extractSafeHostHint,
+  formatLabel,
+  type OutboundPayloadMode,
+  type OutboundWebhookFormat,
+  type OutboundWebhookTarget,
+} from "@/lib/connectors/automationPayloads";
+import { testOutboundTarget } from "@/lib/connectors/outboundDispatch";
 import { Toggle, SettingRow, SectionHeader } from "./shared";
 
 const inputStyle: React.CSSProperties = {
@@ -62,6 +73,11 @@ export default function ConnectorsSettings() {
     webhookPort, setWebhookPort,
     webhookFolder, setWebhookFolder,
     plaudInboxFolder, setPlaudInboxFolder,
+    incomingInboxEnabled, setIncomingInboxEnabled,
+    incomingInboxFolder, setIncomingInboxFolder,
+    incomingInboxTargetFolder, setIncomingInboxTargetFolder,
+    outboundWebhooks, addOutboundWebhook, updateOutboundWebhook, removeOutboundWebhook,
+    outboundRedactSecrets, setOutboundRedactSecrets,
     audioInboxEnabled, setAudioInboxEnabled,
     audioInboxFolder, setAudioInboxFolder,
     audioInboxTargetFolder, setAudioInboxTargetFolder,
@@ -86,6 +102,14 @@ export default function ConnectorsSettings() {
     webhookPort: s.webhookPort, setWebhookPort: s.setWebhookPort,
     webhookFolder: s.webhookFolder, setWebhookFolder: s.setWebhookFolder,
     plaudInboxFolder: s.plaudInboxFolder, setPlaudInboxFolder: s.setPlaudInboxFolder,
+    incomingInboxEnabled: s.incomingInboxEnabled, setIncomingInboxEnabled: s.setIncomingInboxEnabled,
+    incomingInboxFolder: s.incomingInboxFolder, setIncomingInboxFolder: s.setIncomingInboxFolder,
+    incomingInboxTargetFolder: s.incomingInboxTargetFolder, setIncomingInboxTargetFolder: s.setIncomingInboxTargetFolder,
+    outboundWebhooks: s.outboundWebhooks,
+    addOutboundWebhook: s.addOutboundWebhook,
+    updateOutboundWebhook: s.updateOutboundWebhook,
+    removeOutboundWebhook: s.removeOutboundWebhook,
+    outboundRedactSecrets: s.outboundRedactSecrets, setOutboundRedactSecrets: s.setOutboundRedactSecrets,
     audioInboxEnabled: s.audioInboxEnabled, setAudioInboxEnabled: s.setAudioInboxEnabled,
     audioInboxFolder: s.audioInboxFolder, setAudioInboxFolder: s.setAudioInboxFolder,
     audioInboxTargetFolder: s.audioInboxTargetFolder, setAudioInboxTargetFolder: s.setAudioInboxTargetFolder,
@@ -108,6 +132,14 @@ export default function ConnectorsSettings() {
   const isDesktop = getBridge().platform === "electron";
   const [plaudToken, setPlaudToken] = useState("");
   const [bearerToken, setBearerToken] = useState("");
+  const [newTargetName, setNewTargetName] = useState("");
+  const [newTargetUrl, setNewTargetUrl] = useState("");
+  const [newTargetFormat, setNewTargetFormat] = useState<OutboundWebhookFormat>("auto");
+  const [newTargetMode, setNewTargetMode] = useState<OutboundPayloadMode>("summary");
+  const [newTargetAuth, setNewTargetAuth] = useState("");
+  const [newTargetAutoTag, setNewTargetAutoTag] = useState("");
+  const [showOutboundAdvanced, setShowOutboundAdvanced] = useState(false);
+  const [activeRecipeId, setActiveRecipeId] = useState("cloud-drop");
   const [protonCalUrl, setProtonCalUrl] = useState("");
   const [googleCalUrl, setGoogleCalUrl] = useState("");
   const [calEvents, setCalEvents] = useState<Array<{ uid: string; calendarName: string; summary: string; start: string; end: string; allDay: boolean; location: string; description: string; attendees: string[]; meetingUrl?: string }>>([]);
@@ -495,25 +527,134 @@ export default function ConnectorsSettings() {
     }
   };
 
-  const zapierSnippet = JSON.stringify(
-    {
-      url: `http://127.0.0.1:${webhookPort}/api/v1/ingest/plaud`,
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${bearerToken || "<GENERATE_TOKEN>"}`,
-        "Content-Type": "application/json",
-      },
-      body: {
-        id: "{{recording_id}}",
-        title: "{{title}}",
-        summary: "{{summary}}",
-        transcript: "{{transcript}}",
-        tags: ["plaud", "meeting"],
-      },
-    },
-    null,
-    2,
+  const handleScanIncomingInbox = async () => {
+    if (!vaultPath || !isDesktop) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const ran = await incomingInboxLock.run(async () => {
+        const res = await invoke<{ processed: number; failed: number; notes: string[] }>("connectors:scan-incoming-inbox", {
+          vault: vaultPath,
+          inboxFolder: incomingInboxFolder,
+          targetFolder: incomingInboxTargetFolder,
+        });
+        const linked = res.notes.length > 0
+          ? await backfillMeetingLinksForRecordingPaths(vaultPath, res.notes)
+          : 0;
+        const msg = `Automation Drop-Inbox: imported ${res.processed} item${res.processed === 1 ? "" : "s"}${res.failed > 0 ? ` (${res.failed} malformed moved to .failed/)` : ""}${linked > 0 ? ` (linked to ${linked} meeting(s))` : ""}.`;
+        setStatusMsg(msg);
+        recordConnectorActivity({ connector: "webhook", status: res.failed > 0 ? "error" : "ok", summary: msg, notePath: res.notes[0] });
+      });
+      if (ran === null) {
+        setStatusMsg("Automation drop-inbox scan is already running.");
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setStatusMsg(`Drop-inbox scan failed: ${errMsg}`);
+      recordConnectorActivity({ connector: "webhook", status: "error", summary: `Drop-inbox scan failed: ${errMsg}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEnsureInboxFolders = async () => {
+    if (!vaultPath || !isDesktop) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await invoke<{ created: string[] }>("connectors:ensure-inbox-folders", {
+        vault: vaultPath,
+        folders: [incomingInboxFolder, plaudInboxFolder],
+      });
+      setStatusMsg(`Inbox folders ready in vault: ${res.created.join(", ")}. Point Zapier / Drive / OneDrive here.`);
+    } catch (err) {
+      setStatusMsg(`Could not create inbox folders: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddOutboundTarget = async (runTestAfter: boolean) => {
+    const cleanUrl = newTargetUrl.trim();
+    if (!cleanUrl) {
+      setStatusMsg("Paste an HTTPS webhook URL first (Slack, Discord, Teams, Zapier, Make, or n8n).");
+      return;
+    }
+    const detected = detectWebhookFormat(cleanUrl);
+    const hostHint = extractSafeHostHint(cleanUrl);
+    const cleanName = newTargetName.trim() || `${formatLabel(newTargetFormat === "auto" ? detected : newTargetFormat)} Webhook`;
+    const id = `wh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const cleanAuth = newTargetAuth.trim();
+    const cleanTag = newTargetAutoTag.trim().replace(/^#/, "");
+
+    const target: OutboundWebhookTarget = {
+      id,
+      name: cleanName,
+      format: newTargetFormat,
+      mode: newTargetMode,
+      enabled: true,
+      autoTriggerTag: cleanTag || undefined,
+      hasAuthHeader: Boolean(cleanAuth),
+      hostHint: hostHint || undefined,
+    };
+
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      await setSecret(`outbound:${id}:url`, cleanUrl);
+      if (cleanAuth) {
+        await setSecret(`outbound:${id}:auth`, cleanAuth);
+      }
+      addOutboundWebhook(target);
+      setNewTargetName("");
+      setNewTargetUrl("");
+      setNewTargetAuth("");
+      setNewTargetAutoTag("");
+      setNewTargetFormat("auto");
+
+      if (runTestAfter && isDesktop) {
+        const res = await testOutboundTarget(target, cleanUrl, cleanAuth);
+        setStatusMsg(res.ok ? `Added "${cleanName}" — ${res.message}` : `Added "${cleanName}", but ${res.message}`);
+      } else {
+        setStatusMsg(`Added "${cleanName}" (${formatLabel(newTargetFormat === "auto" ? detected : newTargetFormat)}). Available now in Note menu & Command Palette.`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestOutbound = async (target: OutboundWebhookTarget) => {
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await testOutboundTarget(target);
+      setStatusMsg(res.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveOutbound = async (target: OutboundWebhookTarget) => {
+    await deleteSecret(`outbound:${target.id}:url`);
+    await deleteSecret(`outbound:${target.id}:auth`);
+    removeOutboundWebhook(target.id);
+    setStatusMsg(`Removed outbound destination "${target.name}".`);
+  };
+
+  const recipes = useMemo(
+    () =>
+      buildAutomationRecipes({
+        port: webhookPort,
+        token: bearerToken,
+        plaudFolder: webhookFolder,
+        incomingFolder: incomingInboxFolder,
+      }),
+    [webhookPort, bearerToken, webhookFolder, incomingInboxFolder],
   );
+  const activeRecipe = recipes.find((r) => r.id === activeRecipeId) ?? recipes[0];
+  const detectedNewFormat = newTargetUrl.trim() ? detectWebhookFormat(newTargetUrl) : null;
+
+  const zapierSnippet = recipes.find((r) => r.id === "plaud-zapier")?.code ?? "";
 
   return (
     <div style={{ paddingBottom: 32 }}>
@@ -606,12 +747,214 @@ export default function ConnectorsSettings() {
         </div>
       </SettingRow>
 
-      {/* ─── Route B: Zapier / Make / n8n / Plaud Webhook & JSON Inbox ─── */}
-      <SectionHeader title="Plaud & Zapier Webhook / JSON Inbox (Route B)" />
+      {/* ─── Outbound Sharing & Webhooks (Slack, Discord, Teams, Zapier, Make, n8n) ─── */}
+      <SectionHeader title="Outbound Sharing &amp; Webhooks (Slack, Discord, Teams, Zapier, Make, n8n)" />
+
+      <div style={{ fontSize: 11, color: "var(--subtext0, var(--muted))", marginBottom: 10, lineHeight: 1.5 }}>
+        Paste any Slack, Discord, Microsoft Teams, Zapier Catch Hook, Make, or n8n HTTPS URL — Grimoire auto-detects the payload format and stores the URL encrypted in your OS keychain. Once added, share any note or its open <code>- [ ]</code> action items via right-click → <strong>Send to Webhook</strong> or <code>Ctrl+P</code>.
+      </div>
+
+      <SettingRow
+        label="Redact secrets before sending"
+        description="Automatically mask API keys, tokens, passwords, and private keys before posting notes to external webhooks."
+      >
+        <Toggle value={outboundRedactSecrets} onChange={setOutboundRedactSecrets} />
+      </SettingRow>
+
+      <div
+        style={{
+          padding: 10,
+          borderRadius: 8,
+          border: "1px solid var(--overlay0, var(--overlay))",
+          background: "var(--surface0, var(--overlay))",
+          marginBottom: 12,
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+        }}
+      >
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <input
+            type="text"
+            placeholder="Name (e.g. #team-updates or Zapier → Todoist)"
+            value={newTargetName}
+            onChange={(e) => setNewTargetName(e.target.value)}
+            style={{ ...inputStyle, flex: "1 1 180px", background: "var(--bg)" }}
+          />
+          <input
+            type="password"
+            placeholder="https://hooks.slack.com/... or hooks.zapier.com/..."
+            value={newTargetUrl}
+            onChange={(e) => setNewTargetUrl(e.target.value)}
+            style={{ ...inputStyle, flex: "2 1 260px", background: "var(--bg)" }}
+          />
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select
+            value={newTargetFormat}
+            onChange={(e) => setNewTargetFormat(e.target.value as OutboundWebhookFormat)}
+            style={{ ...inputStyle, width: 165, background: "var(--bg)" }}
+            title="Payload format"
+          >
+            <option value="auto">
+              Format: Auto{detectedNewFormat ? ` (${formatLabel(detectedNewFormat)})` : ""}
+            </option>
+            <option value="slack">Slack (Block Kit)</option>
+            <option value="discord">Discord (Embed)</option>
+            <option value="teams">Microsoft Teams</option>
+            <option value="zapier">Zapier / Make / n8n JSON</option>
+            <option value="generic">Generic JSON</option>
+          </select>
+          <select
+            value={newTargetMode}
+            onChange={(e) => setNewTargetMode(e.target.value as OutboundPayloadMode)}
+            style={{ ...inputStyle, width: 165, background: "var(--bg)" }}
+            title="Default content to send"
+          >
+            <option value="summary">Send: Summary / Excerpt</option>
+            <option value="full">Send: Full Note</option>
+            <option value="tasks">Send: Open Tasks Only</option>
+          </select>
+          <button
+            type="button"
+            style={{ ...btnStyle, background: "transparent" }}
+            onClick={() => setShowOutboundAdvanced((v) => !v)}
+          >
+            {showOutboundAdvanced ? "Hide Advanced" : "Advanced (Auth / #tag)"}
+          </button>
+          <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+            <button
+              type="button"
+              style={btnStyle}
+              disabled={busy || !newTargetUrl.trim()}
+              onClick={() => { void handleAddOutboundTarget(false); }}
+            >
+              <Plus size={12} /> Add
+            </button>
+            <button
+              type="button"
+              style={{ ...btnStyle, borderColor: "var(--mauve)", color: "var(--mauve)" }}
+              disabled={busy || !isDesktop || !newTargetUrl.trim()}
+              onClick={() => { void handleAddOutboundTarget(true); }}
+            >
+              <Send size={12} /> Add &amp; Test
+            </button>
+          </div>
+        </div>
+        {showOutboundAdvanced && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", paddingTop: 4, borderTop: "1px solid var(--overlay)" }}>
+            <input
+              type="password"
+              placeholder="Optional Authorization header (e.g. Bearer xxx)"
+              value={newTargetAuth}
+              onChange={(e) => setNewTargetAuth(e.target.value)}
+              style={{ ...inputStyle, flex: "2 1 220px", background: "var(--bg)" }}
+            />
+            <input
+              type="text"
+              placeholder="Optional auto-send #tag on save (e.g. publish)"
+              value={newTargetAutoTag}
+              onChange={(e) => setNewTargetAutoTag(e.target.value)}
+              style={{ ...inputStyle, flex: "1 1 180px", background: "var(--bg)" }}
+            />
+          </div>
+        )}
+      </div>
+
+      {outboundWebhooks.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 14 }}>
+          {outboundWebhooks.map((target) => (
+            <div
+              key={target.id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "7px 10px",
+                borderRadius: 6,
+                border: "1px solid var(--overlay0, var(--overlay))",
+                background: "var(--surface0, var(--overlay))",
+                fontSize: 12,
+                flexWrap: "wrap",
+              }}
+            >
+              <Toggle
+                value={target.enabled}
+                onChange={(enabled) => updateOutboundWebhook(target.id, { enabled })}
+              />
+              <div style={{ flex: 1, minWidth: 160 }}>
+                <div style={{ fontWeight: 600, color: "var(--text)" }}>{target.name}</div>
+                <div style={{ fontSize: 10, color: "var(--subtext0, var(--muted))", display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {target.hostHint && <span>{target.hostHint}</span>}
+                  <span>{formatLabel(target.format)}</span>
+                  <span>mode: {target.mode}</span>
+                  {target.autoTriggerTag && <span style={{ color: "var(--mauve)" }}>auto: #{target.autoTriggerTag}</span>}
+                </div>
+              </div>
+              <button
+                type="button"
+                style={btnStyle}
+                disabled={busy || !isDesktop}
+                onClick={() => { void handleTestOutbound(target); }}
+              >
+                <Send size={11} /> Test
+              </button>
+              <button
+                type="button"
+                style={{ ...btnStyle, color: "var(--red)" }}
+                disabled={busy}
+                onClick={() => { void handleRemoveOutbound(target); }}
+                title="Remove destination"
+              >
+                <Trash2 size={11} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* ─── Route B: Universal Zero-Tunnel Drop-Inbox & Local Webhook Server ─── */}
+      <SectionHeader title="Inbound Automation: Zero-Tunnel Drop-Inbox &amp; Webhook Server (Route B)" />
+
+      <SettingRow
+        label="Auto-Watch Universal Drop-Inbox (Zero-Tunnel)"
+        description="Recommended for cloud Zapier / Make / n8n: drop .json or .txt files via Google Drive / OneDrive / Dropbox into this folder. Auto-ingests on startup and on arrival — no port forwarding or tunnels needed."
+      >
+        <Toggle value={incomingInboxEnabled} onChange={setIncomingInboxEnabled} />
+      </SettingRow>
+
+      <SettingRow
+        label="Drop-Inbox Folder &amp; Default Target"
+        description="Supports standalone notes, Plaud transcripts, web clips, and Daily Note tasks (action: 'task' | 'daily')."
+      >
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          <input
+            type="text"
+            value={incomingInboxFolder}
+            onChange={(e) => setIncomingInboxFolder(e.target.value)}
+            style={{ ...inputStyle, width: 125 }}
+            title="Watched drop-inbox folder"
+          />
+          <span style={{ fontSize: 11, color: "var(--muted)" }}>→</span>
+          <input
+            type="text"
+            value={incomingInboxTargetFolder}
+            onChange={(e) => setIncomingInboxTargetFolder(e.target.value)}
+            style={{ ...inputStyle, width: 95 }}
+            title="Default destination folder"
+          />
+          <button style={btnStyle} disabled={busy || !isDesktop || !vaultPath} onClick={() => { void handleEnsureInboxFolders(); }} title="Create inbox folders in vault">
+            <FolderPlus size={12} /> Create
+          </button>
+          <button style={btnStyle} disabled={busy || !isDesktop || !vaultPath} onClick={() => { void handleScanIncomingInbox(); }}>
+            <FolderInput size={12} /> Scan Now
+          </button>
+        </div>
+      </SettingRow>
 
       <SettingRow
         label="Enable Local Webhook Server"
-        description={`Receives authenticated POSTs from Zapier, Make, n8n, or self-hosted applaud on 127.0.0.1:${webhookPort}. ${webhookStatus.running ? "Status: Running" : "Status: Stopped"}`}
+        description={`Receives authenticated POSTs on 127.0.0.1:${webhookPort} (/api/v1/ingest/note, /ingest/daily, /ingest/plaud). ${webhookStatus.running ? "Status: Running" : "Status: Stopped"}`}
       >
         <Toggle value={webhookEnabled} onChange={(v) => { void handleToggleWebhook(v); }} />
       </SettingRow>
@@ -627,7 +970,7 @@ export default function ConnectorsSettings() {
         />
       </SettingRow>
 
-      <SettingRow label="Target Vault Folder" description="Where ingested Plaud / webhook Markdown notes are saved.">
+      <SettingRow label="Plaud Target Vault Folder" description="Where ingested Plaud Markdown notes are saved.">
         <input
           type="text"
           value={webhookFolder}
@@ -638,7 +981,7 @@ export default function ConnectorsSettings() {
 
       <SettingRow
         label="Webhook Bearer Token"
-        description="Required in Authorization: Bearer <token>. Stored in OS keychain."
+        description="Required in Authorization: Bearer <token> for local HTTP POSTs. Stored in OS keychain."
       >
         <div style={{ display: "flex", gap: 6 }}>
           <button style={btnStyle} onClick={() => { void handleGenerateToken(); }}>
@@ -650,14 +993,14 @@ export default function ConnectorsSettings() {
             </button>
           )}
           <button style={btnStyle} onClick={() => copyText("zapier", zapierSnippet)}>
-            {copiedKey === "zapier" ? <Check size={12} color="var(--green)" /> : <Webhook size={12} />} Copy Zapier JSON
+            {copiedKey === "zapier" ? <Check size={12} color="var(--green)" /> : <Webhook size={12} />} Copy Plaud JSON
           </button>
         </div>
       </SettingRow>
 
       <SettingRow
         label="File-Based Plaud JSON Inbox"
-        description="Drop Plaud/Zapier JSON exports into this synced vault folder for zero-port ingestion."
+        description="Dedicated Plaud drop folder (auto-watched alongside the universal inbox)."
       >
         <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
           <input
@@ -671,6 +1014,68 @@ export default function ConnectorsSettings() {
           </button>
         </div>
       </SettingRow>
+
+      {/* Guided Copyable Recipes */}
+      <div
+        style={{
+          marginTop: 8,
+          marginBottom: 14,
+          padding: 10,
+          borderRadius: 8,
+          border: "1px solid var(--overlay0, var(--overlay))",
+          background: "var(--surface0, var(--overlay))",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 11, fontWeight: 600, color: "var(--text)" }}>
+            Ready-to-Paste Recipes (Zapier / Make / n8n / Shortcuts)
+          </span>
+          <button
+            type="button"
+            style={btnStyle}
+            onClick={() => copyText(`recipe-${activeRecipe.id}`, activeRecipe.code)}
+          >
+            {copiedKey === `recipe-${activeRecipe.id}` ? <Check size={12} color="var(--green)" /> : <Copy size={12} />} Copy Recipe
+          </button>
+        </div>
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 8 }}>
+          {recipes.map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              onClick={() => setActiveRecipeId(r.id)}
+              style={{
+                ...btnStyle,
+                fontSize: 10,
+                padding: "3px 8px",
+                borderColor: activeRecipe.id === r.id ? "var(--mauve)" : "var(--overlay0, var(--overlay))",
+                color: activeRecipe.id === r.id ? "var(--mauve)" : "var(--subtext0, var(--muted))",
+                background: activeRecipe.id === r.id ? "rgba(var(--accent-rgb), 0.12)" : "var(--bg)",
+              }}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+        <div style={{ fontSize: 11, color: "var(--subtext0, var(--muted))", marginBottom: 6 }}>
+          {activeRecipe.subtitle}
+        </div>
+        <pre
+          style={{
+            margin: 0,
+            padding: 8,
+            borderRadius: 6,
+            background: "var(--bg)",
+            color: "var(--text)",
+            fontSize: 11,
+            overflowX: "auto",
+            maxHeight: 170,
+            lineHeight: 1.4,
+          }}
+        >
+          {activeRecipe.code}
+        </pre>
+      </div>
 
       {/* ─── Route C: Local Audio Watch-Folder Auto-Pipeline ─── */}
       <SectionHeader title="Local Audio Auto-Pipeline (Route C)" />

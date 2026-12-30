@@ -43,9 +43,15 @@ const NAV_ITEMS: NavItem[] = [
   { id: "cloud-sync", label: "Cloud Sync", icon: <Cloud size={16} /> },
 ];
 
-export default function SettingsModal() {
+export type SettingsCategory = Category;
+
+export default function SettingsModal({ initialCategory = "general" }: { initialCategory?: Category }) {
   const { setSettingsOpen, compactMode } = useStore(useShallow((s) => ({ setSettingsOpen: s.setSettingsOpen, compactMode: s.compactMode })));
-  const [activeCategory, setActiveCategory] = useState<Category>("general");
+  const [activeCategory, setActiveCategory] = useState<Category>(initialCategory);
+
+  useEffect(() => {
+    setActiveCategory(initialCategory);
+  }, [initialCategory]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

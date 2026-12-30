@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { Search, FileText, Plus, Calendar, Settings, Eye, EyeOff, Columns, Download, GitFork, ExternalLink, Star, Shuffle, BookOpen, Sparkles, List, CheckSquare, Kanban, GitBranch, Trash2, Mic } from "lucide-react";
+import { Search, FileText, Plus, Calendar, Settings, Eye, EyeOff, Columns, Download, GitFork, ExternalLink, Star, Shuffle, BookOpen, Sparkles, List, CheckSquare, Kanban, GitBranch, Trash2, Mic, Send, Plug, FolderInput } from "lucide-react";
 import { useStore, Note } from "@/store";
 import { useShallow } from "zustand/react/shallow";
+import { invoke, getBridge } from "@/lib/bridge";
+import { sendNoteToOutboundTarget } from "@/lib/connectors/outboundDispatch";
+import { incomingInboxLock } from "@/lib/connectors/connectorRuntime";
 
 interface Command {
   id: string;
@@ -34,6 +37,7 @@ interface CommandPaletteProps {
 export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf, onExportHtml, onExportMarkdown, onRandomNote, onNewNoteFromTemplate, onInsertTemplate, onTranscribeAudio, onConsolidateVault, onAnalyzeNote, onForceSave, onFileRecovery, onQuickCapture, onNewCanvas, onNewHtmlVisual, onNewWindow }: CommandPaletteProps) {
   const {
     notes,
+    vaultPath,
     openNoteRespectingSetting,
     setCommandPaletteOpen,
     setSettingsOpen,
@@ -59,8 +63,12 @@ export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf,
     privacyGlassesEnabled,
     setPrivacyGlassesEnabled,
     setEditorMode,
+    outboundWebhooks,
+    incomingInboxFolder,
+    incomingInboxTargetFolder,
   } = useStore(useShallow((s) => ({
     notes: s.notes,
+    vaultPath: s.vaultPath,
     openNoteRespectingSetting: s.openNoteRespectingSetting,
     setCommandPaletteOpen: s.setCommandPaletteOpen,
     setSettingsOpen: s.setSettingsOpen,
@@ -86,6 +94,9 @@ export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf,
     privacyGlassesEnabled: s.privacyGlassesEnabled,
     setPrivacyGlassesEnabled: s.setPrivacyGlassesEnabled,
     setEditorMode: s.setEditorMode,
+    outboundWebhooks: s.outboundWebhooks,
+    incomingInboxFolder: s.incomingInboxFolder,
+    incomingInboxTargetFolder: s.incomingInboxTargetFolder,
   })));
 
   const [query, setQuery] = useState("");
@@ -97,6 +108,12 @@ export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf,
     inputRef.current?.focus();
   }, []);
 
+  const isDesktop = getBridge().platform === "electron";
+  const activeNoteObj = useMemo(
+    () => (activeNoteId ? notes.find((n) => n.id === activeNoteId) ?? null : null),
+    [notes, activeNoteId],
+  );
+
   const commands = useMemo<Command[]>(() => [
     { id: "new-note", label: "New Note", icon: <Plus size={14} />, shortcut: "Ctrl+N", action: () => { setCommandPaletteOpen(false); onNewNote(); } },
     ...(onNewWindow ? [{ id: "new-window", label: "Open New Window", icon: <ExternalLink size={14} />, shortcut: "Ctrl+Shift+N", action: () => { setCommandPaletteOpen(false); onNewWindow(); } }] : []),
@@ -104,6 +121,46 @@ export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf,
     { id: "toggle-preview", label: showPreview ? "Hide Preview" : "Show Split Preview", icon: showPreview ? <EyeOff size={14} /> : <Eye size={14} />, shortcut: "Ctrl+E", action: () => { setShowPreview(!showPreview); setCommandPaletteOpen(false); } },
     { id: "toggle-sidebar", label: sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar", icon: <Columns size={14} />, shortcut: "Ctrl+\\", action: () => { setSidebarCollapsed(!sidebarCollapsed); setCommandPaletteOpen(false); } },
     { id: "settings", label: "Open Settings", icon: <Settings size={14} />, action: () => { setCommandPaletteOpen(false); setSettingsOpen(true); } },
+    { id: "settings-connectors", label: "Configure Webhooks, Slack & Zapier", icon: <Plug size={14} />, action: () => { setCommandPaletteOpen(false); window.dispatchEvent(new CustomEvent("grimoire:open-settings", { detail: { category: "connectors" } })); } },
+    ...(isDesktop && vaultPath ? [{
+      id: "scan-incoming-inbox",
+      label: "Scan Automation Drop-Inbox Now",
+      icon: <FolderInput size={14} />,
+      action: () => {
+        setCommandPaletteOpen(false);
+        void incomingInboxLock.run(async () => {
+          try {
+            const res = await invoke<{ processed: number; failed: number; notes: string[] }>("connectors:scan-incoming-inbox", {
+              vault: vaultPath,
+              inboxFolder: incomingInboxFolder,
+              targetFolder: incomingInboxTargetFolder,
+            });
+            const msg = res.processed > 0
+              ? `Imported ${res.processed} item${res.processed === 1 ? "" : "s"} from ${incomingInboxFolder}.`
+              : `No new files in ${incomingInboxFolder}.`;
+            window.dispatchEvent(new CustomEvent("grimoire:toast", { detail: { message: msg, type: res.processed > 0 ? "success" : "info" } }));
+          } catch (err) {
+            window.dispatchEvent(new CustomEvent("grimoire:toast", { detail: { message: `Inbox scan failed: ${err instanceof Error ? err.message : String(err)}`, type: "error" } }));
+          }
+        });
+      },
+    }] : []),
+    ...(isDesktop && activeNoteObj && activeNoteObj.path.toLowerCase().endsWith(".md")
+      ? outboundWebhooks.filter((t) => t.enabled).flatMap((t) => [
+          {
+            id: `webhook-send-${t.id}`,
+            label: `Send Note to ${t.name}`,
+            icon: <Send size={14} />,
+            action: () => { setCommandPaletteOpen(false); void sendNoteToOutboundTarget(activeNoteObj, t); },
+          },
+          ...(t.mode !== "tasks" ? [{
+            id: `webhook-tasks-${t.id}`,
+            label: `Send Open Tasks to ${t.name}`,
+            icon: <CheckSquare size={14} />,
+            action: () => { setCommandPaletteOpen(false); void sendNoteToOutboundTarget(activeNoteObj, t, { modeOverride: "tasks" }); },
+          }] : []),
+        ])
+      : []),
     { id: "cleanup-conflicts", label: "Clean Up Conflict Files", icon: <Trash2 size={14} />, action: () => { setCommandPaletteOpen(false); setConflictCleanupOpen(true); } },
     { id: "export-pdf", label: "Export to PDF", icon: <Download size={14} />, action: () => { setCommandPaletteOpen(false); onExportPdf(); } },
     { id: "export-html", label: "Export Note as HTML", icon: <Download size={14} />, action: () => { setCommandPaletteOpen(false); onExportHtml(); } },
@@ -153,6 +210,7 @@ export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf,
     setEditorMode, activeNoteId, starredNoteIds, toggleStar, onRandomNote,
     onNewNoteFromTemplate, onInsertTemplate, onTranscribeAudio, onConsolidateVault, onAnalyzeNote,
     onFileRecovery, onQuickCapture, onNewCanvas, onNewHtmlVisual,
+    isDesktop, vaultPath, activeNoteObj, outboundWebhooks, incomingInboxFolder, incomingInboxTargetFolder,
   ]);
 
   const filteredNotes = useMemo<Note[]>(() => {

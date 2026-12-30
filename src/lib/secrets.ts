@@ -36,6 +36,8 @@ export type SecretKey =
   | "cloud:gdrive:clientSecret"
   | "cloud:gdrive:refreshToken"
   | "cloud:onedrive:refreshToken"
+  | `outbound:${string}:url`
+  | `outbound:${string}:auth`
   | `plugin:${string}:${string}`;
 
 export async function getSecret(key: SecretKey): Promise<string> {

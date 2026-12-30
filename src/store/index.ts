@@ -10,6 +10,7 @@ import { createFileStorage } from "@/lib/fileStorage";
 import { extractNoteMeta, type NoteMeta } from "@/lib/noteMeta";
 import { getSecret, setSecret } from "@/lib/secrets";
 import { clearNoteViewports, remapNoteViewport } from "@/lib/noteViewport";
+import type { OutboundWebhookTarget } from "@/lib/connectors/automationPayloads";
 
 const isDesktopKeychain = () =>
   typeof window !== "undefined" &&
@@ -210,6 +211,11 @@ interface GrimoireState {
   webhookPort: number;
   webhookFolder: string;
   plaudInboxFolder: string;
+  incomingInboxEnabled: boolean;
+  incomingInboxFolder: string;
+  incomingInboxTargetFolder: string;
+  outboundWebhooks: OutboundWebhookTarget[];
+  outboundRedactSecrets: boolean;
   audioInboxEnabled: boolean;
   audioInboxFolder: string;
   audioInboxTargetFolder: string;
@@ -498,6 +504,14 @@ interface GrimoireState {
   setAgentBridgeWriteFolder: (v: string) => void;
   setAgentBridgeRedactSecrets: (v: boolean) => void;
   setAgentBridgeEncapsulateOutput: (v: boolean) => void;
+  setIncomingInboxEnabled: (v: boolean) => void;
+  setIncomingInboxFolder: (v: string) => void;
+  setIncomingInboxTargetFolder: (v: string) => void;
+  setOutboundWebhooks: (v: OutboundWebhookTarget[]) => void;
+  addOutboundWebhook: (t: OutboundWebhookTarget) => void;
+  updateOutboundWebhook: (id: string, patch: Partial<OutboundWebhookTarget>) => void;
+  removeOutboundWebhook: (id: string) => void;
+  setOutboundRedactSecrets: (v: boolean) => void;
   setAutoSaveEnabled: (v: boolean) => void;
   setAutoSaveInterval: (v: number) => void;
   setSpellCheck: (v: boolean) => void;
@@ -701,6 +715,11 @@ export const useStore = create<GrimoireState>()(
       webhookPort: 27125,
       webhookFolder: "Plaud",
       plaudInboxFolder: "inbox/plaud",
+      incomingInboxEnabled: true,
+      incomingInboxFolder: "inbox/incoming",
+      incomingInboxTargetFolder: "Inbox",
+      outboundWebhooks: [],
+      outboundRedactSecrets: true,
       audioInboxEnabled: false,
       audioInboxFolder: "inbox/audio",
       audioInboxTargetFolder: "Plaud",
@@ -1524,6 +1543,18 @@ export const useStore = create<GrimoireState>()(
       setWebhookPort: (webhookPort) => set({ webhookPort }),
       setWebhookFolder: (webhookFolder) => set({ webhookFolder }),
       setPlaudInboxFolder: (plaudInboxFolder) => set({ plaudInboxFolder }),
+      setIncomingInboxEnabled: (incomingInboxEnabled) => set({ incomingInboxEnabled }),
+      setIncomingInboxFolder: (incomingInboxFolder) => set({ incomingInboxFolder }),
+      setIncomingInboxTargetFolder: (incomingInboxTargetFolder) => set({ incomingInboxTargetFolder }),
+      setOutboundWebhooks: (outboundWebhooks) => set({ outboundWebhooks }),
+      addOutboundWebhook: (t) => set((s) => ({ outboundWebhooks: [...s.outboundWebhooks, t] })),
+      updateOutboundWebhook: (id, patch) => set((s) => ({
+        outboundWebhooks: s.outboundWebhooks.map((w) => (w.id === id ? { ...w, ...patch } : w)),
+      })),
+      removeOutboundWebhook: (id) => set((s) => ({
+        outboundWebhooks: s.outboundWebhooks.filter((w) => w.id !== id),
+      })),
+      setOutboundRedactSecrets: (outboundRedactSecrets) => set({ outboundRedactSecrets }),
       setAudioInboxEnabled: (audioInboxEnabled) => set({ audioInboxEnabled }),
       setAudioInboxFolder: (audioInboxFolder) => set({ audioInboxFolder }),
       setAudioInboxTargetFolder: (audioInboxTargetFolder) => set({ audioInboxTargetFolder }),
@@ -1686,6 +1717,11 @@ export const useStore = create<GrimoireState>()(
         webhookPort: s.webhookPort,
         webhookFolder: s.webhookFolder,
         plaudInboxFolder: s.plaudInboxFolder,
+        incomingInboxEnabled: s.incomingInboxEnabled,
+        incomingInboxFolder: s.incomingInboxFolder,
+        incomingInboxTargetFolder: s.incomingInboxTargetFolder,
+        outboundWebhooks: s.outboundWebhooks,
+        outboundRedactSecrets: s.outboundRedactSecrets,
         audioInboxEnabled: s.audioInboxEnabled,
         audioInboxFolder: s.audioInboxFolder,
         audioInboxTargetFolder: s.audioInboxTargetFolder,

@@ -18,6 +18,12 @@ import path from "path";
 import { BrowserWindow, ipcMain } from "electron";
 import { assertAllowedVault } from "./pathRegistry";
 import { isAllowedLoopbackHost, resolveCanonicalVaultPath } from "./urlGuard";
+import {
+  normalizeInboundPayload,
+  buildDailyAppendBlock,
+  appendBlockToDailyNote,
+  type NormalizedInboundPayload,
+} from "./automationPayloads";
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
 const USER_NOTES_MARKER = "<!-- grimoire-user-notes -->";
@@ -216,6 +222,168 @@ export async function writeIngestedPayload(
   return { relativePath, created: !existingFull && !existingContent };
 }
 
+const dailyWriteQueues = new Map<string, Promise<unknown>>();
+
+function enqueueDailyWrite<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = dailyWriteQueues.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const cleanup = next.then(() => undefined, () => undefined).finally(() => {
+    if (dailyWriteQueues.get(key) === cleanup) dailyWriteQueues.delete(key);
+  });
+  dailyWriteQueues.set(key, cleanup);
+  return next;
+}
+
+function localDateIso(d = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Append a task, quick capture, or clipped entry to `daily/YYYY-MM-DD.md`
+ * (creating the daily note if it does not exist yet). Serialized per file
+ * and idempotent when `payload.id` is provided.
+ */
+export async function writeDailyAppendPayload(
+  vaultPath: string,
+  payload: NormalizedInboundPayload,
+): Promise<{ relativePath: string; created: boolean; skipped: boolean }> {
+  const dateStr = payload.date && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
+    ? payload.date
+    : localDateIso();
+  const relPath = `daily/${dateStr}.md`;
+  const fullPath = resolveContainedPath(vaultPath, relPath);
+  const queueKey = `${path.resolve(vaultPath)}::${relPath}`;
+
+  return enqueueDailyWrite(queueKey, async () => {
+    await fsp.mkdir(path.dirname(fullPath), { recursive: true });
+    const existed = fs.existsSync(fullPath);
+    const existing = existed ? await fsp.readFile(fullPath, "utf-8").catch(() => "") : "";
+    const { heading, block, dedupeMarker } = buildDailyAppendBlock(payload);
+    if (!block) {
+      throw new Error("Daily append payload requires title, content, summary, or tasks");
+    }
+    const { content, skipped } = appendBlockToDailyNote(existing, dateStr, heading, block, dedupeMarker);
+    if (!skipped) {
+      const tmpPath = path.join(path.dirname(fullPath), `.grimoire-tmp-${process.pid}-${crypto.randomUUID()}`);
+      await fsp.writeFile(tmpPath, content, "utf-8");
+      await fsp.rename(tmpPath, fullPath);
+    }
+    return { relativePath: relPath, created: !existed && !skipped, skipped };
+  });
+}
+
+async function dispatchInboundObject(
+  vaultPath: string,
+  raw: Record<string, unknown>,
+  defaultSource: string,
+  defaultFolder: string,
+  forceDaily = false,
+): Promise<{ relativePath: string; created: boolean; skipped?: boolean; kind: "daily" | "note" }> {
+  const normalized = normalizeInboundPayload(raw);
+  if (forceDaily || normalized.action === "daily" || normalized.action === "task") {
+    const effective: NormalizedInboundPayload = forceDaily && normalized.action === "note"
+      ? { ...normalized, action: normalized.tasks?.length ? "task" : "daily" }
+      : normalized;
+    const res = await writeDailyAppendPayload(vaultPath, effective);
+    return { ...res, kind: "daily" };
+  }
+  const ingestPayload: IngestPayload = {
+    id: normalized.id,
+    title: normalized.title,
+    source: normalized.source,
+    folder: normalized.folder,
+    createdAt: normalized.createdAt,
+    tags: normalized.tags,
+    speakers: normalized.speakers,
+    durationSeconds: normalized.durationSeconds,
+    summary: normalized.summary,
+    highlights: normalized.highlights,
+    transcript: normalized.transcript,
+    content: normalized.content,
+  };
+  const res = await writeIngestedPayload(vaultPath, ingestPayload, defaultSource, defaultFolder);
+  return { ...res, kind: "note" };
+}
+
+/**
+ * Universal zero-tunnel drop-inbox scanner (e.g. Zapier / Make / n8n / Apple
+ * Shortcuts -> Google Drive / OneDrive / Dropbox -> `inbox/incoming/`).
+ * Supports both `.json` payloads (notes, Plaud transcripts, daily/task appends)
+ * and plain `.txt` / `.md` drops. Processed files archive to `.processed/`;
+ * malformed JSON archives to `.failed/` to prevent infinite retry loops.
+ */
+export async function scanIncomingInbox(
+  vaultPath: string,
+  inboxFolder = "inbox/incoming",
+  defaultTargetFolder = "Inbox",
+  defaultSource = "inbox",
+): Promise<{ processed: number; failed: number; notes: string[] }> {
+  const inboxRel = sanitizeFolder(inboxFolder, "inbox/incoming");
+  const targetRel = sanitizeFolder(defaultTargetFolder, "Inbox");
+  const inboxDir = resolveContainedPath(vaultPath, inboxRel);
+  if (!fs.existsSync(inboxDir)) return { processed: 0, failed: 0, notes: [] };
+
+  const entries = await fsp.readdir(inboxDir, { withFileTypes: true });
+  const notes: string[] = [];
+  let failed = 0;
+
+  const archiveTo = async (full: string, name: string, bucket: ".processed" | ".failed") => {
+    const dir = path.join(inboxDir, bucket);
+    await fsp.mkdir(dir, { recursive: true });
+    let dest = path.join(dir, name);
+    if (fs.existsSync(dest)) {
+      const ext = path.extname(name);
+      const stem = path.basename(name, ext);
+      dest = path.join(dir, `${stem}-${Date.now()}${ext}`);
+    }
+    await fsp.rename(full, dest);
+  };
+
+  for (const e of entries) {
+    if (!e.isFile() || e.name.startsWith(".")) continue;
+    const lower = e.name.toLowerCase();
+    const isJson = lower.endsWith(".json");
+    const isText = lower.endsWith(".txt");
+    if (!isJson && !isText) continue;
+
+    const full = path.join(inboxDir, e.name);
+    try {
+      const raw = await fsp.readFile(full, "utf-8");
+      if (isJson) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("JSON inbox file must contain an object");
+        }
+        const res = await dispatchInboundObject(
+          vaultPath,
+          parsed as Record<string, unknown>,
+          defaultSource,
+          targetRel,
+        );
+        if (!res.skipped) notes.push(res.relativePath);
+      } else {
+        const title = e.name.replace(/\.txt$/i, "").trim() || `Captured ${localDateIso()}`;
+        const res = await writeIngestedPayload(
+          vaultPath,
+          { title, content: raw.trim(), source: defaultSource },
+          defaultSource,
+          targetRel,
+        );
+        notes.push(res.relativePath);
+      }
+      await archiveTo(full, e.name, ".processed");
+    } catch (err) {
+      failed++;
+      console.warn(`[connectors] Failed to ingest inbox file ${e.name}:`, err);
+      await archiveTo(full, e.name, ".failed").catch(() => { /* best-effort */ });
+    }
+  }
+  return { processed: notes.length, failed, notes };
+}
+
 function readJsonBody(req: http.IncomingMessage): Promise<{ status: number; data?: unknown; error?: string }> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
@@ -296,7 +464,12 @@ export function createWebhookServer(config: WebhookServerConfig): Promise<Webhoo
         return;
       }
 
-      if (req.method === "POST" && (url.pathname === "/api/v1/ingest/plaud" || url.pathname === "/api/v1/ingest/note")) {
+      if (
+        req.method === "POST" &&
+        (url.pathname === "/api/v1/ingest/plaud" ||
+          url.pathname === "/api/v1/ingest/note" ||
+          url.pathname === "/api/v1/ingest/daily")
+      ) {
         const parsed = await readJsonBody(req);
         if (parsed.status !== 200) {
           sendJson(res, parsed.status, { ok: false, error: parsed.error });
@@ -308,16 +481,19 @@ export function createWebhookServer(config: WebhookServerConfig): Promise<Webhoo
         }
         try {
           const isPlaud = url.pathname === "/api/v1/ingest/plaud";
-          const result = await writeIngestedPayload(
+          const isDaily = url.pathname === "/api/v1/ingest/daily";
+          const result = await dispatchInboundObject(
             config.vaultPath,
-            parsed.data as IngestPayload,
+            parsed.data as Record<string, unknown>,
             isPlaud ? "plaud" : "webhook",
             isPlaud ? (config.defaultPlaudFolder || "Plaud") : "Inbox",
+            isDaily,
           );
+          const verb = result.skipped ? "skipped duplicate" : result.created ? "created" : "updated";
           config.onActivity?.({
             connector: isPlaud ? "plaud" : "webhook",
             status: "ok",
-            summary: `Webhook ${result.created ? "created" : "updated"} ${result.relativePath}`,
+            summary: `Webhook ${verb} ${result.relativePath}`,
             vaultPath: config.vaultPath,
             notePath: result.relativePath,
           });
@@ -485,29 +661,44 @@ export function registerWebhookHandlers() {
     targetFolder?: string;
   }) => {
     assertAllowedVault(args.vault);
-    const inboxRel = sanitizeFolder(args.inboxFolder, "inbox/plaud");
-    const targetRel = sanitizeFolder(args.targetFolder, "Plaud");
-    const inboxDir = resolveContainedPath(args.vault, inboxRel);
-    if (!fs.existsSync(inboxDir)) return { processed: 0, notes: [] };
+    const res = await scanIncomingInbox(
+      args.vault,
+      args.inboxFolder || "inbox/plaud",
+      args.targetFolder || "Plaud",
+      "plaud",
+    );
+    return { processed: res.processed, notes: res.notes };
+  });
 
-    const entries = await fsp.readdir(inboxDir, { withFileTypes: true });
-    const notes: string[] = [];
-    for (const e of entries) {
-      if (!e.isFile() || !e.name.toLowerCase().endsWith(".json")) continue;
-      const full = path.join(inboxDir, e.name);
-      try {
-        const raw = await fsp.readFile(full, "utf-8");
-        const parsed = JSON.parse(raw) as IngestPayload;
-        const { relativePath } = await writeIngestedPayload(args.vault, parsed, "plaud", targetRel);
-        notes.push(relativePath);
-        // Archive processed JSON so it isn't re-ingested on next scan
-        const doneDir = path.join(inboxDir, ".processed");
-        await fsp.mkdir(doneDir, { recursive: true });
-        await fsp.rename(full, path.join(doneDir, e.name));
-      } catch (err) {
-        console.warn(`[connectors] Failed to ingest inbox file ${e.name}:`, err);
-      }
+  // Universal zero-tunnel drop-inbox scanner (JSON + plain text drops for Zapier, Make, n8n, Shortcuts)
+  ipcMain.handle("connectors:scan-incoming-inbox", async (_event, args: {
+    vault: string;
+    inboxFolder?: string;
+    targetFolder?: string;
+  }) => {
+    assertAllowedVault(args.vault);
+    return scanIncomingInbox(
+      args.vault,
+      args.inboxFolder || "inbox/incoming",
+      args.targetFolder || "Inbox",
+      "zapier",
+    );
+  });
+
+  // One-click OOB folder creation so synced cloud drives (Google Drive / OneDrive / Dropbox) see the inbox immediately
+  ipcMain.handle("connectors:ensure-inbox-folders", async (_event, args: {
+    vault: string;
+    folders: string[];
+  }) => {
+    assertAllowedVault(args.vault);
+    const created: string[] = [];
+    for (const rawFolder of args.folders ?? []) {
+      const clean = sanitizeFolder(rawFolder, "");
+      if (!clean) continue;
+      const dir = resolveContainedPath(args.vault, clean);
+      await fsp.mkdir(dir, { recursive: true });
+      created.push(clean);
     }
-    return { processed: notes.length, notes };
+    return { created };
   });
 }
