@@ -128,17 +128,29 @@ export default function CommandPalette({ onNewNote, onNewDailyNote, onExportPdf,
       icon: <FolderInput size={14} />,
       action: () => {
         setCommandPaletteOpen(false);
-        void incomingInboxLock.run(async () => {
+        void incomingInboxLock.runCoalesced(async () => {
           try {
-            const res = await invoke<{ processed: number; failed: number; notes: string[] }>("connectors:scan-incoming-inbox", {
+            const res = await invoke<{ processed: number; failed: number; malformed?: number; notes: string[] }>("connectors:scan-incoming-inbox", {
               vault: vaultPath,
               inboxFolder: incomingInboxFolder,
               targetFolder: incomingInboxTargetFolder,
             });
-            const msg = res.processed > 0
-              ? `Imported ${res.processed} item${res.processed === 1 ? "" : "s"} from ${incomingInboxFolder}.`
-              : `No new files in ${incomingInboxFolder}.`;
-            window.dispatchEvent(new CustomEvent("grimoire:toast", { detail: { message: msg, type: res.processed > 0 ? "success" : "info" } }));
+            let msg: string;
+            let toastType: "success" | "error" | "info";
+            if (res.failed > 0 && res.processed > 0) {
+              msg = `Imported ${res.processed} item${res.processed === 1 ? "" : "s"} from ${incomingInboxFolder} (${res.failed} failed).`;
+              toastType = "error";
+            } else if (res.failed > 0) {
+              msg = `Automation inbox scan had ${res.failed} failure${res.failed === 1 ? "" : "s"} in ${incomingInboxFolder}.`;
+              toastType = "error";
+            } else if (res.processed > 0) {
+              msg = `Imported ${res.processed} item${res.processed === 1 ? "" : "s"} from ${incomingInboxFolder}.`;
+              toastType = "success";
+            } else {
+              msg = `No new files in ${incomingInboxFolder}.`;
+              toastType = "info";
+            }
+            window.dispatchEvent(new CustomEvent("grimoire:toast", { detail: { message: msg, type: toastType } }));
           } catch (err) {
             window.dispatchEvent(new CustomEvent("grimoire:toast", { detail: { message: `Inbox scan failed: ${err instanceof Error ? err.message : String(err)}`, type: "error" } }));
           }

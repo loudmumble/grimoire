@@ -2,7 +2,14 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { createWebhookServer, scanIncomingInbox, type WebhookServerHandle } from "../webhookServer";
+import {
+  createWebhookServer,
+  scanIncomingInbox,
+  writeDailyAppendPayload,
+  type WebhookServerHandle,
+} from "../webhookServer";
+import { enqueueFileWrite } from "../fileWriteLock";
+import { DEFAULT_VAULT_POLICY, evaluateNoteAccess } from "../../security/vaultPolicy";
 
 describe("Loopback Webhook Server integration evals", () => {
   let tmpVault: string;
@@ -161,12 +168,108 @@ describe("Loopback Webhook Server integration evals", () => {
     const res = await scanIncomingInbox(tmpVault, "inbox/incoming", "Inbox", "zapier");
     expect(res.processed).toBe(3);
     expect(res.failed).toBe(1);
+    expect(res.malformed).toBe(1);
     expect(res.notes.some((n) => n.startsWith("Reading/"))).toBe(true);
     expect(res.notes).toContain("daily/2026-12-30.md");
     expect(res.notes.some((n) => n.includes("Quick Thought.md"))).toBe(true);
     expect(fs.existsSync(path.join(inboxDir, ".processed/clip.json"))).toBe(true);
     expect(fs.existsSync(path.join(inboxDir, ".processed/Quick Thought.txt"))).toBe(true);
     expect(fs.existsSync(path.join(inboxDir, ".failed/broken.json"))).toBe(true);
+  });
+
+  it("excludes daily notes containing externally ingested Slack entries under default MCP policy", async () => {
+    const res = await writeDailyAppendPayload(
+      tmpVault,
+      {
+        action: "daily",
+        id: "slack-msg-42",
+        date: "2026-12-30",
+        source: "slack",
+        title: "Customer alert",
+        summary: "Escalation from #support",
+        url: "https://slack.example.com/archives/C1/p42",
+      },
+      "webhook",
+    );
+    expect(res.relativePath).toBe("daily/2026-12-30.md");
+
+    const diskContent = fs.readFileSync(path.join(tmpVault, res.relativePath), "utf-8");
+    const defaultDecision = evaluateNoteAccess(res.relativePath, diskContent, DEFAULT_VAULT_POLICY);
+    expect(defaultDecision.allowed).toBe(false);
+    expect(defaultDecision.provenance.trust).toBe("external-ingested");
+    expect(defaultDecision.provenance.source).toBe("slack");
+
+    const optInDecision = evaluateNoteAccess(res.relativePath, diskContent, {
+      ...DEFAULT_VAULT_POLICY,
+      includeExternalIngested: true,
+    });
+    expect(optInDecision.allowed).toBe(true);
+  });
+
+  it("leaves valid inbox files pending on transient write errors instead of quarantining to .failed/", async () => {
+    const inboxDir = path.join(tmpVault, "inbox/incoming");
+    fs.mkdirSync(inboxDir, { recursive: true });
+    // Create a file where the destination folder path is expected so mkdir/write fails transiently
+    fs.writeFileSync(path.join(tmpVault, "BlockedTarget"), "not a directory", "utf-8");
+    fs.writeFileSync(
+      path.join(inboxDir, "valid.json"),
+      JSON.stringify({ title: "Retry Me", folder: "BlockedTarget", content: "Valid payload" }),
+    );
+    fs.writeFileSync(path.join(inboxDir, "bad.json"), "{broken");
+
+    const res = await scanIncomingInbox(tmpVault, "inbox/incoming", "Inbox", "zapier");
+    expect(res.processed).toBe(0);
+    expect(res.failed).toBe(2);
+    expect(res.malformed).toBe(1);
+    expect(fs.existsSync(path.join(inboxDir, ".failed/bad.json"))).toBe(true);
+    expect(fs.existsSync(path.join(inboxDir, "valid.json"))).toBe(true);
+    expect(fs.existsSync(path.join(inboxDir, ".failed/valid.json"))).toBe(false);
+
+    // Once the destination blockage clears, a subsequent scan succeeds on the pending file
+    fs.unlinkSync(path.join(tmpVault, "BlockedTarget"));
+    const retry = await scanIncomingInbox(tmpVault, "inbox/incoming", "Inbox", "zapier");
+    expect(retry.processed).toBe(1);
+    expect(retry.failed).toBe(0);
+    expect(fs.existsSync(path.join(inboxDir, ".processed/valid.json"))).toBe(true);
+  });
+
+  it("propagates non-ENOENT read errors on daily notes instead of overwriting them", async () => {
+    // Make daily/2026-12-31.md a directory so readFile fails with EISDIR (non-ENOENT)
+    const dirAsNote = path.join(tmpVault, "daily/2026-12-31.md");
+    fs.mkdirSync(dirAsNote, { recursive: true });
+
+    await expect(
+      writeDailyAppendPayload(tmpVault, {
+        action: "task",
+        date: "2026-12-31",
+        title: "Do not clobber",
+      }),
+    ).rejects.toThrow(/EISDIR/i);
+    expect(fs.statSync(dirAsNote).isDirectory()).toBe(true);
+  });
+
+  it("serializes inbound daily append with competing per-file writes via enqueueFileWrite", async () => {
+    const dailyPath = path.join(tmpVault, "daily/2026-12-29.md");
+    fs.mkdirSync(path.dirname(dailyPath), { recursive: true });
+    fs.writeFileSync(dailyPath, "# 2026-12-29\n\n## Tasks\n\n- [ ] Initial\n", "utf-8");
+
+    // Simulate an in-flight editor save holding the shared per-file lock
+    const editorSave = enqueueFileWrite(dailyPath, async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      fs.writeFileSync(dailyPath, "# 2026-12-29\n\n## Tasks\n\n- [ ] Initial\n- [ ] Editor Edit\n", "utf-8");
+    });
+
+    const inboundAppend = writeDailyAppendPayload(tmpVault, {
+      action: "task",
+      id: "concurrent-1",
+      date: "2026-12-29",
+      title: "Inbound Task",
+    });
+
+    await Promise.all([editorSave, inboundAppend]);
+    const finalText = fs.readFileSync(dailyPath, "utf-8");
+    expect(finalText).toContain("- [ ] Editor Edit");
+    expect(finalText).toContain("- [ ] Inbound Task");
   });
 
   it("rejects malformed JSON with HTTP 400", async () => {

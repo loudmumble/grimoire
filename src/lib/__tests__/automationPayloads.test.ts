@@ -57,31 +57,65 @@ describe("extractNoteShareData", () => {
     expect(data.isPrivate).toBe(false);
   });
 
-  it("flags notes with #private or ai: false as private", () => {
+  it("flags notes with #private, YAML block-list private tag, or ai: false with inline comments as private", () => {
     expect(extractNoteShareData("# Secret\n\n#private", "Secret", "Secret.md").isPrivate).toBe(true);
-    expect(extractNoteShareData("---\nai: false\n---\n\n# Local", "Local", "Local.md").isPrivate).toBe(true);
+    expect(extractNoteShareData("---\nai: false # keep local\n---\n\n# Local", "Local", "Local.md").isPrivate).toBe(true);
+    expect(
+      extractNoteShareData("---\ntags:\n  - work\n  - private # sensitive\n---\n\n# Note", "Note", "Note.md").isPrivate,
+    ).toBe(true);
+    expect(
+      extractNoteShareData("---\nprivate: true # flag\n---\n\n# Note", "Note", "Note.md").isPrivate,
+    ).toBe(true);
+  });
+
+  it("extracts multiline ## Summary across paragraphs and preserves Markdown link destinations in plainText", () => {
+    const md = [
+      "# Launch Notes",
+      "",
+      "## Summary",
+      "",
+      "First summary paragraph with [docs](https://example.com/docs).",
+      "",
+      "Second summary paragraph.",
+      "",
+      "## Details",
+      "",
+      "Full body prose that should not appear in summary.",
+    ].join("\n");
+
+    const data = extractNoteShareData(md, "Launch Notes", "Projects/Launch Notes.md");
+    expect(data.summary).toBe(
+      "First summary paragraph with [docs](https://example.com/docs).\n\nSecond summary paragraph.",
+    );
+    expect(data.plainText).toContain("docs (https://example.com/docs)");
   });
 });
 
 describe("buildOutboundWebhookPayload", () => {
   const sample = extractNoteShareData(
-    "# Release Plan\n\n## Summary\n\nReady to ship with key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456.\n\n- [ ] Notify Slack\n- [ ] Tag v1.3\n",
+    "# Release Plan\n\n## Summary\n\nReady to ship with key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456.\n\n## Notes\n\nSecret unrelated prose body.\n\n- [ ] Notify Slack\n- [x] Already finished\n- [ ] Tag v1.3\n",
     "Release Plan",
     "Projects/Release Plan.md",
   );
 
-  it("formats Slack Block Kit and redacts secrets by default", () => {
+  it("formats Slack Block Kit and redacts secrets across content and metadata by default", () => {
+    const sensitiveMeta = extractNoteShareData(
+      "---\ntags: [ghp_1234567890abcdef1234567890abcdef1234, release]\n---\n\n# Release Plan\n\n## Summary\n\nReady to ship with key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456.\n",
+      "Release Plan",
+      "ghp_1234567890abcdef1234567890abcdef1234/Release Plan.md",
+    );
     const res = buildOutboundWebhookPayload({
       url: "https://hooks.slack.com/services/T1/B1/SECRET",
       format: "auto",
       mode: "summary",
-      data: sample,
-      vaultName: "WorkVault",
+      data: sensitiveMeta,
+      vaultName: "Vault ghp_1234567890abcdef1234567890abcdef1234",
     });
     expect(res.format).toBe("slack");
     expect(res.redactedCount).toBeGreaterThan(0);
     const json = JSON.stringify(res.body);
     expect(json).not.toContain("ABCDEFGHIJKLMNOPQRSTUVWXYZ123456");
+    expect(json).not.toContain("1234567890abcdef1234567890abcdef1234");
     expect(json).toContain("[REDACTED]");
     expect(Array.isArray(res.body.blocks)).toBe(true);
   });
@@ -110,41 +144,63 @@ describe("buildOutboundWebhookPayload", () => {
     expect(teams.body["@type"]).toBe("MessageCard");
   });
 
-  it("formats Zapier JSON with structured tasks and metadata", () => {
-    const zapier = buildOutboundWebhookPayload({
+  it("enforces strict mode slicing in Zapier/generic JSON for tasks and summary modes", () => {
+    const tasksPayload = buildOutboundWebhookPayload({
       url: "https://hooks.zapier.com/hooks/catch/1/2/",
       format: "auto",
       mode: "tasks",
       data: sample,
       vaultName: "WorkVault",
     });
-    expect(zapier.format).toBe("zapier");
-    expect(zapier.body.event).toBe("grimoire.tasks.shared");
-    expect(zapier.body.task_count).toBe(2);
-    expect(zapier.body.tasks).toEqual(["Notify Slack", "Tag v1.3"]);
-    expect(zapier.body.open_tasks_markdown).toBe("- [ ] Notify Slack\n- [ ] Tag v1.3");
+    expect(tasksPayload.format).toBe("zapier");
+    expect(tasksPayload.body.event).toBe("grimoire.tasks.shared");
+    expect(tasksPayload.body.task_count).toBe(2);
+    expect(tasksPayload.body.tasks).toEqual(["Notify Slack", "Tag v1.3"]);
+    expect(tasksPayload.body.open_tasks_markdown).toBe("- [ ] Notify Slack\n- [ ] Tag v1.3");
+    expect(tasksPayload.body.summary).toBeUndefined();
+    expect(tasksPayload.body.plain_text).toBeUndefined();
+    expect(tasksPayload.body.frontmatter).toBeUndefined();
+    expect(tasksPayload.body.completed_tasks).toBeUndefined();
+    expect(JSON.stringify(tasksPayload.body)).not.toContain("Secret unrelated prose body");
+    expect(JSON.stringify(tasksPayload.body)).not.toContain("Already finished");
+
+    const summaryPayload = buildOutboundWebhookPayload({
+      url: "https://hooks.zapier.com/hooks/catch/1/2/",
+      format: "auto",
+      mode: "summary",
+      data: sample,
+      vaultName: "WorkVault",
+    });
+    expect(summaryPayload.body.frontmatter).toBeUndefined();
+    expect(summaryPayload.body.completed_tasks).toBeUndefined();
+    expect(String(summaryPayload.body.plain_text)).not.toContain("Secret unrelated prose body");
   });
 });
 
 describe("normalizeInboundPayload & daily append helpers", () => {
-  it("normalizes Zapier/Shortcuts field aliases and comma-separated tags", () => {
+  it("normalizes Zapier/Shortcuts field aliases and preserves both summary and url", () => {
     const norm = normalizeInboundPayload({
-      action: "task",
-      message_id: "ignored",
-      external_id: "msg-99",
-      subject: "Reply to Bob",
-      link: "https://example.com/thread/99",
-      body: "Check contract terms",
+      action: "daily",
+      external_id: "clip-99",
+      subject: "Quarterly Review",
+      link: "https://example.com/review/99",
+      summary: "Key takeaways from Q4 review.",
       tags: "slack, urgent",
     });
-    expect(norm.action).toBe("task");
-    expect(norm.id).toBe("msg-99");
-    expect(norm.title).toBe("Reply to Bob");
-    expect(norm.url).toBe("https://example.com/thread/99");
+    expect(norm.action).toBe("daily");
+    expect(norm.id).toBe("clip-99");
+    expect(norm.title).toBe("Quarterly Review");
+    expect(norm.url).toBe("https://example.com/review/99");
+    expect(norm.summary).toBe("Key takeaways from Q4 review.");
     expect(norm.tags).toEqual(["slack", "urgent"]);
+
+    const { block } = buildDailyAppendBlock(norm, "slack");
+    expect(block).toContain("[Quarterly Review](https://example.com/review/99)");
+    expect(block).toContain("Key takeaways from Q4 review.");
+    expect(block).toContain("<!-- grimoire-external-source:slack -->");
   });
 
-  it("inserts tasks under ## Tasks in daily note and deduplicates retries", () => {
+  it("inserts tasks under real ## Tasks ignoring headings inside fenced code blocks and deduplicates retries", () => {
     const payload = normalizeInboundPayload({
       action: "task",
       id: "slack-123",
@@ -155,9 +211,26 @@ describe("normalizeInboundPayload & daily append helpers", () => {
     expect(heading).toBe("Tasks");
     expect(block).toContain("- [ ] Review PR #17 (https://github.com/org/repo/pull/17)");
 
-    const initial = "# 2026-12-30\n\n## Journal\n\nGood morning.\n\n## Tasks\n\n- [ ] Existing task\n\n## Notes\n\n";
+    const initial = [
+      "# 2026-12-30",
+      "",
+      "## Journal",
+      "",
+      "```markdown",
+      "## Tasks",
+      "- [ ] Example inside code fence",
+      "```",
+      "",
+      "## Tasks",
+      "",
+      "- [ ] Existing task",
+      "",
+      "## Notes",
+      "",
+    ].join("\n");
     const first = appendBlockToDailyNote(initial, "2026-12-30", heading, block, dedupeMarker);
     expect(first.skipped).toBe(false);
+    expect(first.content).toContain("```markdown\n## Tasks\n- [ ] Example inside code fence\n```");
     expect(first.content).toContain("- [ ] Existing task\n- [ ] Review PR #17");
     expect(first.content).toContain("## Notes");
 
@@ -177,5 +250,6 @@ describe("normalizeInboundPayload & daily append helpers", () => {
     expect(recipes.length).toBeGreaterThanOrEqual(4);
     expect(recipes.find((r) => r.id === "cloud-drop")?.subtitle).toContain("inbox/incoming");
     expect(recipes.find((r) => r.id === "curl-daily")?.code).toContain("Bearer tok-abc");
+    expect(recipes.find((r) => r.id === "plaud-zapier")?.subtitle).toContain("HTTP POST");
   });
 });

@@ -119,6 +119,105 @@ export function formatLabel(fmt: OutboundWebhookFormat): string {
 
 const FRONTMATTER_BLOCK_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
+function stripYamlComment(raw: string): string {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]))) {
+      return raw.slice(0, i).trim();
+    }
+  }
+  return raw.trim();
+}
+
+function unquoteYamlValue(raw: string): string {
+  const cleaned = stripYamlComment(raw);
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2)
+  ) {
+    return cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
+/**
+ * Locate a level-2 ATX section (`## <heading>`) and its end offset (the next
+ * non-fenced `## ` heading or end of text), ignoring headings inside fenced
+ * code blocks (` ``` ` or `~~~`).
+ */
+function findH2SectionOutsideFences(
+  text: string,
+  heading: string,
+): { headingStart: number; headingEnd: number; sectionEnd: number } | null {
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const targetRe = new RegExp(`^##[ \\t]+${escaped}[ \\t]*$`, "i");
+  const anyH2Re = /^##[ \t]+/;
+  const fenceOpenRe = /^[ \t]{0,3}(`{3,}|~{3,})/;
+
+  let offset = 0;
+  let activeFenceChar: "`" | "~" | null = null;
+  let activeFenceLen = 0;
+  let found: { headingStart: number; headingEnd: number } | null = null;
+
+  const lineRe = /[^\r\n]*(?:\r?\n|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = lineRe.exec(text)) !== null) {
+    if (m[0].length === 0) break;
+    const rawLine = m[0];
+    const lineContent = rawLine.replace(/\r?\n$/, "");
+    const lineStart = offset;
+    offset += rawLine.length;
+
+    if (activeFenceChar) {
+      const closeRe = new RegExp(`^[ \\t]{0,3}${activeFenceChar}{${activeFenceLen},}[ \\t]*$`);
+      if (closeRe.test(lineContent)) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+      }
+      continue;
+    }
+
+    const fenceMatch = fenceOpenRe.exec(lineContent);
+    if (fenceMatch) {
+      activeFenceChar = fenceMatch[1][0] as "`" | "~";
+      activeFenceLen = fenceMatch[1].length;
+      continue;
+    }
+
+    if (!found) {
+      if (targetRe.test(lineContent)) {
+        found = { headingStart: lineStart, headingEnd: lineStart + lineContent.length };
+      }
+    } else if (anyH2Re.test(lineContent)) {
+      return { ...found, sectionEnd: lineStart };
+    }
+  }
+
+  return found ? { ...found, sectionEnd: text.length } : null;
+}
+
+function stripMarkdownToPlain(md: string): string {
+  return md
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2")
+    .replace(/\[\[([^\]]+)\]\]/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1 ($2)")
+    .trim();
+}
+
 /**
  * Parse note markdown into structured fields for sharing/automation:
  * frontmatter, tags, summary excerpt, open/completed checklist items, and privacy flag.
@@ -136,17 +235,37 @@ export function extractNoteShareData(
   const fmMatch = normalized.match(FRONTMATTER_BLOCK_RE);
   if (fmMatch) {
     body = normalized.slice(fmMatch[0].length);
-    for (const line of fmMatch[1].split(/\r?\n/)) {
-      const m = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+    let inTagsList = false;
+    for (const rawLine of fmMatch[1].split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+
+      if (inTagsList) {
+        const item = /^-\s+(.+)$/.exec(trimmed);
+        if (item) {
+          const cleanTag = unquoteYamlValue(item[1]).replace(/^#/, "").trim();
+          if (cleanTag) tagSet.add(cleanTag);
+          continue;
+        }
+        inTagsList = false;
+      }
+
+      const m = rawLine.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
       if (!m) continue;
       const key = m[1].trim();
-      const val = m[2].trim().replace(/^["']|["']$/g, "");
+      const rawVal = stripYamlComment(m[2]);
+      const val = unquoteYamlValue(rawVal);
       frontmatter[key] = val;
-      if (key.toLowerCase() === "tags") {
-        const inner = val.replace(/^\[|\]$/g, "");
-        for (const t of inner.split(",")) {
-          const clean = t.trim().replace(/^["'#]+|["']+$/g, "");
-          if (clean) tagSet.add(clean);
+      const lowerKey = key.toLowerCase();
+      if (lowerKey === "tags" || lowerKey === "tag") {
+        if (!rawVal) {
+          inTagsList = true;
+        } else {
+          const inner = rawVal.startsWith("[") && rawVal.endsWith("]") ? rawVal.slice(1, -1) : rawVal;
+          for (const t of inner.split(",")) {
+            const cleanTag = unquoteYamlValue(t).replace(/^#/, "").trim();
+            if (cleanTag) tagSet.add(cleanTag);
+          }
         }
       }
     }
@@ -175,10 +294,11 @@ export function extractNoteShareData(
   // Prefer an explicit ## Summary section if present, else first non-heading paragraph(s)
   const trimmedBody = body.trim();
   let summary = "";
-  const summarySection = trimmedBody.match(/^##\s+Summary\s*\r?\n+([\s\S]*?)(?=\r?\n##\s+|$)/im);
-  if (summarySection?.[1]?.trim()) {
-    summary = summarySection[1].trim();
-  } else {
+  const summaryRange = findH2SectionOutsideFences(trimmedBody, "Summary");
+  if (summaryRange) {
+    summary = trimmedBody.slice(summaryRange.headingEnd, summaryRange.sectionEnd).trim();
+  }
+  if (!summary) {
     const paragraphs = trimmedBody
       .replace(/^#\s+.*(?:\r?\n|$)/, "")
       .trim()
@@ -191,24 +311,24 @@ export function extractNoteShareData(
     summary = `${summary.slice(0, 897).trimEnd()}...`;
   }
 
-  const plainText = trimmedBody
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2")
-    .replace(/\[\[([^\]]+)\]\]/g, "$1")
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1 ($2)")
-    .trim();
+  const plainText = stripMarkdownToPlain(trimmedBody);
 
   const lastSlash = notePath.lastIndexOf("/");
   const folder = lastSlash >= 0 ? notePath.slice(0, lastSlash) : "";
   const tags = [...tagSet];
   const lowerTags = new Set(tags.map((t) => t.toLowerCase()));
+  const aiVal = frontmatter.ai?.toLowerCase();
+  const privVal = frontmatter.private?.toLowerCase();
   const isPrivate =
     lowerTags.has("private") ||
     lowerTags.has("no-ai") ||
-    frontmatter.ai?.toLowerCase() === "false" ||
-    frontmatter.private?.toLowerCase() === "true";
+    aiVal === "false" ||
+    aiVal === "deny" ||
+    aiVal === "no" ||
+    aiVal === "off" ||
+    aiVal === "disabled" ||
+    privVal === "true" ||
+    privVal === "yes";
 
   return {
     title: title.trim() || frontmatter.title || notePath.split("/").pop()?.replace(/\.md$/i, "") || "Untitled",
@@ -259,13 +379,17 @@ export function buildOutboundWebhookPayload(opts: {
   };
 
   const title = clean(opts.data.title, true);
+  const vaultName = clean(opts.vaultName, true);
+  const notePath = clean(opts.data.path, true);
+  const folder = clean(opts.data.folder, false);
+  const tags = opts.data.tags.map((t) => clean(t, true));
   const summary = clean(opts.data.summary, opts.mode === "summary");
   const content = clean(opts.data.content, opts.mode === "full");
   const plainText = clean(opts.data.plainText, false);
   const openTasks = opts.data.openTasks.map((t) => clean(t, opts.mode === "tasks"));
   const completedTasks = opts.data.completedTasks.map((t) => clean(t, false));
   const tasksMd = openTasks.map((t) => `- [ ] ${t}`).join("\n");
-  const tagsLine = opts.data.tags.length > 0 ? opts.data.tags.map((t) => `#${t}`).join(" ") : "";
+  const tagsLine = tags.length > 0 ? tags.map((t) => `#${t}`).join(" ") : "";
 
   const chosenText =
     opts.mode === "tasks"
@@ -277,7 +401,7 @@ export function buildOutboundWebhookPayload(opts: {
   if (resolved === "slack") {
     const header = opts.mode === "tasks" ? `*Action Items: ${title}*` : `*${title}*`;
     const slackBody = truncate(chosenText, 2800);
-    const meta = [opts.vaultName, opts.data.path, tagsLine].filter(Boolean).join(" · ");
+    const meta = [vaultName, notePath, tagsLine].filter(Boolean).join(" · ");
     const blocks: Record<string, unknown>[] = [
       {
         type: "section",
@@ -303,7 +427,7 @@ export function buildOutboundWebhookPayload(opts: {
 
   if (resolved === "discord") {
     const embedTitle = opts.mode === "tasks" ? `Action Items: ${title}` : title;
-    const footerText = [opts.vaultName, opts.data.path].filter(Boolean).join(" • ");
+    const footerText = [vaultName, notePath].filter(Boolean).join(" • ");
     const fields: Array<{ name: string; value: string; inline?: boolean }> = [];
     if (tagsLine) fields.push({ name: "Tags", value: truncate(tagsLine, 512), inline: true });
     if (opts.mode !== "tasks" && openTasks.length > 0) {
@@ -335,7 +459,7 @@ export function buildOutboundWebhookPayload(opts: {
 
   if (resolved === "teams") {
     const heading = opts.mode === "tasks" ? `Action Items: ${title}` : title;
-    const meta = [opts.vaultName, opts.data.path, tagsLine].filter(Boolean).join(" | ");
+    const meta = [vaultName, notePath, tagsLine].filter(Boolean).join(" | ");
     return {
       format: resolved,
       mode: opts.mode,
@@ -352,33 +476,45 @@ export function buildOutboundWebhookPayload(opts: {
     };
   }
 
-  // Zapier / Make / n8n / Generic JSON — flat, automation-friendly schema
-  const sanitizedFm: Record<string, string> = {};
-  for (const [k, v] of Object.entries(opts.data.frontmatter)) {
-    sanitizedFm[k] = clean(v);
+  // Zapier / Make / n8n / Generic JSON — strictly respect the selected slice
+  const baseBody: Record<string, unknown> = {
+    event: opts.mode === "tasks" ? "grimoire.tasks.shared" : "grimoire.note.shared",
+    mode: opts.mode,
+    sent_at: new Date().toISOString(),
+    vault: vaultName,
+    title,
+    path: notePath,
+    folder,
+    tags,
+    tasks: openTasks,
+    open_tasks_markdown: tasksMd,
+    task_count: openTasks.length,
+  };
+
+  if (opts.mode === "tasks") {
+    baseBody.content = chosenText;
+  } else if (opts.mode === "summary") {
+    const summarySlice = summary || truncate(plainText, 900);
+    baseBody.summary = summarySlice;
+    baseBody.content = chosenText;
+    baseBody.plain_text = truncate(stripMarkdownToPlain(summarySlice), 900);
+  } else {
+    const sanitizedFm: Record<string, string> = {};
+    for (const [k, v] of Object.entries(opts.data.frontmatter)) {
+      sanitizedFm[k] = clean(v, false);
+    }
+    baseBody.frontmatter = sanitizedFm;
+    baseBody.summary = summary;
+    baseBody.content = content;
+    baseBody.plain_text = truncate(plainText, 12000);
+    baseBody.completed_tasks = completedTasks;
   }
+
   return {
     format: resolved,
     mode: opts.mode,
     redactedCount,
-    body: {
-      event: opts.mode === "tasks" ? "grimoire.tasks.shared" : "grimoire.note.shared",
-      mode: opts.mode,
-      sent_at: new Date().toISOString(),
-      vault: opts.vaultName,
-      title,
-      path: opts.data.path,
-      folder: opts.data.folder,
-      tags: opts.data.tags,
-      frontmatter: sanitizedFm,
-      summary,
-      content: opts.mode === "full" ? content : chosenText,
-      plain_text: truncate(plainText, 12000),
-      tasks: openTasks,
-      completed_tasks: completedTasks,
-      open_tasks_markdown: tasksMd,
-      task_count: openTasks.length,
-    },
+    body: baseBody,
   };
 }
 
@@ -444,12 +580,7 @@ export function normalizeInboundPayload(raw: Record<string, unknown>): Normalize
         : undefined;
 
   const url = pickStr("url", "link", "source_url", "sourceUrl");
-  let content = pickStr("content", "body", "text", "message", "note");
-  if (url && content && !content.includes(url)) {
-    content = `Source: ${url}\n\n${content}`;
-  } else if (url && !content) {
-    content = `Source: ${url}`;
-  }
+  const content = pickStr("content", "body", "text", "message", "note");
 
   const tasks = toStringArray(raw.tasks ?? raw.todos ?? raw.action_items ?? raw.actionItems);
 
@@ -477,14 +608,18 @@ export function normalizeInboundPayload(raw: Record<string, unknown>): Normalize
 /**
  * Format an entry to append to a daily note (`daily/YYYY-MM-DD.md`).
  * Supports task checklists, clipped links, and timestamped entries, with an
- * optional idempotent marker so duplicate webhook retries are skipped.
+ * external provenance marker recognized by `vaultPolicy.ts` and an optional
+ * idempotent marker so duplicate webhook retries are skipped.
  */
-export function buildDailyAppendBlock(payload: NormalizedInboundPayload): {
+export function buildDailyAppendBlock(
+  payload: NormalizedInboundPayload,
+  defaultSource = "webhook",
+): {
   heading: string;
   block: string;
   dedupeMarker?: string;
 } {
-  const isTask = payload.action === "task" || (payload.tasks && payload.tasks.length > 0 && !payload.content);
+  const isTask = payload.action === "task" || (payload.tasks && payload.tasks.length > 0 && !payload.content && !payload.summary);
   const heading = payload.heading || (isTask ? "Tasks" : "Notes");
   const lines: string[] = [];
 
@@ -504,18 +639,26 @@ export function buildDailyAppendBlock(payload: NormalizedInboundPayload): {
       : "";
     const sourceBadge = payload.source ? ` _(${payload.source})_` : "";
     const bodyText = payload.content || payload.summary || "";
+    const trailingUrl = payload.url && !label.includes(payload.url) && !bodyText.includes(payload.url)
+      ? ` (${payload.url})`
+      : "";
     if (label && bodyText) {
-      lines.push(`- ${label}${sourceBadge}: ${bodyText}`);
+      lines.push(`- ${label}${sourceBadge}: ${bodyText}${trailingUrl}`);
     } else if (label) {
       lines.push(`- ${label}${sourceBadge}`);
     } else if (bodyText) {
-      lines.push(`- ${bodyText}${sourceBadge}`);
+      lines.push(`- ${bodyText}${trailingUrl}${sourceBadge}`);
+    } else if (payload.url) {
+      lines.push(`- ${payload.url}${sourceBadge}`);
     }
   }
 
+  const rawSource = (payload.source || defaultSource).trim().toLowerCase().replace(/[^a-z0-9_-]/g, "") || "webhook";
+  const provenanceMarker = `<!-- grimoire-external-source:${rawSource} -->`;
   const dedupeMarker = payload.id ? `<!-- grimoire-ext:${payload.id.replace(/-->/g, "")} -->` : undefined;
-  if (dedupeMarker && lines.length > 0) {
-    lines[lines.length - 1] = `${lines[lines.length - 1]} ${dedupeMarker}`;
+  if (lines.length > 0) {
+    const suffix = [provenanceMarker, dedupeMarker].filter(Boolean).join(" ");
+    lines[lines.length - 1] = `${lines[lines.length - 1]} ${suffix}`;
   }
 
   return { heading, block: lines.join("\n"), dedupeMarker };
@@ -523,8 +666,9 @@ export function buildDailyAppendBlock(payload: NormalizedInboundPayload): {
 
 /**
  * Insert `block` into an existing daily note under `## <heading>` (or create the
- * section at the bottom if missing). Returns `{ content, skipped }` so retries
- * with the same `dedupeMarker` are no-ops.
+ * section at the bottom if missing), ignoring headings inside fenced code
+ * blocks. Returns `{ content, skipped }` so retries with the same
+ * `dedupeMarker` are no-ops.
  */
 export function appendBlockToDailyNote(
   existingContent: string,
@@ -543,11 +687,8 @@ export function appendBlockToDailyNote(
     ? existingContent
     : `# ${dateStr}\n\n## ${heading}\n\n`;
 
-  const escapedHeading = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const headingRe = new RegExp(`^##[ \\t]+${escapedHeading}[ \\t]*$`, "im");
-  const match = headingRe.exec(base);
-
-  if (!match) {
+  const range = findH2SectionOutsideFences(base, heading);
+  if (!range) {
     const sep = base.endsWith("\n") ? "\n" : "\n\n";
     return {
       content: `${base}${sep}## ${heading}\n\n${cleanBlock}\n`,
@@ -555,13 +696,7 @@ export function appendBlockToDailyNote(
     };
   }
 
-  const afterHeadingIdx = match.index + match[0].length;
-  const rest = base.slice(afterHeadingIdx);
-  const nextSectionMatch = rest.match(/\r?\n##[ \t]+/);
-  const insertAt = nextSectionMatch && nextSectionMatch.index !== undefined
-    ? afterHeadingIdx + nextSectionMatch.index
-    : base.length;
-
+  const insertAt = range.sectionEnd;
   const before = base.slice(0, insertAt).trimEnd();
   const after = base.slice(insertAt);
   const nextContent = after.trim().length > 0
@@ -631,8 +766,8 @@ export function buildAutomationRecipes(opts: {
     },
     {
       id: "plaud-zapier",
-      label: "Plaud → Grimoire (Zapier / Make / applaud)",
-      subtitle: `Drop into "${opts.incomingFolder}/" or POST to ${baseUrl}/api/v1/ingest/plaud with your Bearer token.`,
+      label: "Plaud → Grimoire (HTTP POST)",
+      subtitle: `HTTP POST step in Zapier / Make / n8n / applaud → ${baseUrl}/api/v1/ingest/plaud with your Bearer token (for zero-tunnel file drops into "${opts.incomingFolder}/", use only the inner "body" JSON object).`,
       code: JSON.stringify(
         {
           url: `${baseUrl}/api/v1/ingest/plaud`,

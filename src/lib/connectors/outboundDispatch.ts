@@ -55,9 +55,12 @@ function simpleHash(input: string): string {
 
 /** Tracks last auto-triggered content hash per (vault, noteId, targetId) to prevent spam loops. */
 const autoTriggeredHashes = new Map<string, string>();
+/** Tracks currently in-flight auto-tag dispatches to suppress concurrent duplicate sends while allowing retry on failure. */
+const autoTriggeredInFlight = new Set<string>();
 
 export function clearAutoTriggerCache(): void {
   autoTriggeredHashes.clear();
+  autoTriggeredInFlight.clear();
 }
 
 /**
@@ -71,6 +74,7 @@ export async function sendNoteToOutboundTarget(
     modeOverride?: OutboundPayloadMode;
     silentToast?: boolean;
     skipPrivatePrompt?: boolean;
+    contentOverride?: string;
   },
 ): Promise<OutboundSendOutcome> {
   if (getBridge().platform !== "electron") {
@@ -93,12 +97,16 @@ export async function sendNoteToOutboundTarget(
   }
 
   let content: string;
-  try {
-    content = await getLiveNoteContent(vaultPath, note);
-  } catch (err) {
-    const msg = `Could not read "${note.title}": ${err instanceof Error ? err.message : String(err)}`;
-    if (!opts?.silentToast) emitToast(msg, "error");
-    return { ok: false, message: msg };
+  if (opts?.contentOverride !== undefined) {
+    content = opts.contentOverride;
+  } else {
+    try {
+      content = await getLiveNoteContent(vaultPath, note);
+    } catch (err) {
+      const msg = `Could not read "${note.title}": ${err instanceof Error ? err.message : String(err)}`;
+      if (!opts?.silentToast) emitToast(msg, "error");
+      return { ok: false, message: msg };
+    }
   }
 
   const mode = opts?.modeOverride ?? target.mode;
@@ -233,8 +241,22 @@ export async function triggerAutoTagWebhooks(
     const triggerTag = target.autoTriggerTag!.replace(/^#/, "").trim().toLowerCase();
     if (!triggerTag || !lowerTags.has(triggerTag)) continue;
     const dedupeKey = `${vaultPath}::${note.id}::${target.id}`;
+    const inFlightKey = `${dedupeKey}::${contentHash}`;
     if (autoTriggeredHashes.get(dedupeKey) === contentHash) continue;
-    autoTriggeredHashes.set(dedupeKey, contentHash);
-    void sendNoteToOutboundTarget(note, target, { skipPrivatePrompt: true });
+    if (autoTriggeredInFlight.has(inFlightKey)) continue;
+    autoTriggeredInFlight.add(inFlightKey);
+    void sendNoteToOutboundTarget(note, target, {
+      skipPrivatePrompt: true,
+      contentOverride: savedContent,
+    })
+      .then((outcome) => {
+        if (outcome.ok) {
+          autoTriggeredHashes.set(dedupeKey, contentHash);
+        }
+      })
+      .catch(() => { /* handled inside sendNoteToOutboundTarget */ })
+      .finally(() => {
+        autoTriggeredInFlight.delete(inFlightKey);
+      });
   }
 }

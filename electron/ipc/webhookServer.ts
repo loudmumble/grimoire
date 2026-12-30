@@ -18,6 +18,7 @@ import path from "path";
 import { BrowserWindow, ipcMain } from "electron";
 import { assertAllowedVault } from "./pathRegistry";
 import { isAllowedLoopbackHost, resolveCanonicalVaultPath } from "./urlGuard";
+import { enqueueFileWrite } from "./fileWriteLock";
 import {
   normalizeInboundPayload,
   buildDailyAppendBlock,
@@ -222,16 +223,11 @@ export async function writeIngestedPayload(
   return { relativePath, created: !existingFull && !existingContent };
 }
 
-const dailyWriteQueues = new Map<string, Promise<unknown>>();
-
-function enqueueDailyWrite<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = dailyWriteQueues.get(key) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
-  const cleanup = next.then(() => undefined, () => undefined).finally(() => {
-    if (dailyWriteQueues.get(key) === cleanup) dailyWriteQueues.delete(key);
-  });
-  dailyWriteQueues.set(key, cleanup);
-  return next;
+class MalformedInboxInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MalformedInboxInputError";
+  }
 }
 
 function localDateIso(d = new Date()): string {
@@ -244,26 +240,36 @@ function localDateIso(d = new Date()): string {
 /**
  * Append a task, quick capture, or clipped entry to `daily/YYYY-MM-DD.md`
  * (creating the daily note if it does not exist yet). Serialized per file
- * and idempotent when `payload.id` is provided.
+ * with editor `write_file` saves and idempotent when `payload.id` is provided.
  */
 export async function writeDailyAppendPayload(
   vaultPath: string,
   payload: NormalizedInboundPayload,
+  defaultSource = "webhook",
 ): Promise<{ relativePath: string; created: boolean; skipped: boolean }> {
   const dateStr = payload.date && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)
     ? payload.date
     : localDateIso();
   const relPath = `daily/${dateStr}.md`;
   const fullPath = resolveContainedPath(vaultPath, relPath);
-  const queueKey = `${path.resolve(vaultPath)}::${relPath}`;
 
-  return enqueueDailyWrite(queueKey, async () => {
+  return enqueueFileWrite(fullPath, async () => {
     await fsp.mkdir(path.dirname(fullPath), { recursive: true });
-    const existed = fs.existsSync(fullPath);
-    const existing = existed ? await fsp.readFile(fullPath, "utf-8").catch(() => "") : "";
-    const { heading, block, dedupeMarker } = buildDailyAppendBlock(payload);
+    let existed = true;
+    let existing = "";
+    try {
+      existing = await fsp.readFile(fullPath, "utf-8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        existed = false;
+        existing = "";
+      } else {
+        throw err;
+      }
+    }
+    const { heading, block, dedupeMarker } = buildDailyAppendBlock(payload, defaultSource);
     if (!block) {
-      throw new Error("Daily append payload requires title, content, summary, or tasks");
+      throw new MalformedInboxInputError("Daily append payload requires title, content, summary, or tasks");
     }
     const { content, skipped } = appendBlockToDailyNote(existing, dateStr, heading, block, dedupeMarker);
     if (!skipped) {
@@ -287,8 +293,16 @@ async function dispatchInboundObject(
     const effective: NormalizedInboundPayload = forceDaily && normalized.action === "note"
       ? { ...normalized, action: normalized.tasks?.length ? "task" : "daily" }
       : normalized;
-    const res = await writeDailyAppendPayload(vaultPath, effective);
+    const res = await writeDailyAppendPayload(vaultPath, effective, defaultSource);
     return { ...res, kind: "daily" };
+  }
+  let noteContent = normalized.content;
+  if (normalized.url) {
+    if (!noteContent) {
+      noteContent = `Source: ${normalized.url}`;
+    } else if (!noteContent.includes(normalized.url)) {
+      noteContent = `Source: ${normalized.url}\n\n${noteContent}`;
+    }
   }
   const ingestPayload: IngestPayload = {
     id: normalized.id,
@@ -302,7 +316,7 @@ async function dispatchInboundObject(
     summary: normalized.summary,
     highlights: normalized.highlights,
     transcript: normalized.transcript,
-    content: normalized.content,
+    content: noteContent,
   };
   const res = await writeIngestedPayload(vaultPath, ingestPayload, defaultSource, defaultFolder);
   return { ...res, kind: "note" };
@@ -312,23 +326,25 @@ async function dispatchInboundObject(
  * Universal zero-tunnel drop-inbox scanner (e.g. Zapier / Make / n8n / Apple
  * Shortcuts -> Google Drive / OneDrive / Dropbox -> `inbox/incoming/`).
  * Supports both `.json` payloads (notes, Plaud transcripts, daily/task appends)
- * and plain `.txt` / `.md` drops. Processed files archive to `.processed/`;
- * malformed JSON archives to `.failed/` to prevent infinite retry loops.
+ * and plain `.txt` drops. Processed files archive to `.processed/`; malformed
+ * inputs quarantine to `.failed/`, while transient write/destination errors
+ * remain pending in the inbox for retry on a subsequent scan.
  */
 export async function scanIncomingInbox(
   vaultPath: string,
   inboxFolder = "inbox/incoming",
   defaultTargetFolder = "Inbox",
   defaultSource = "inbox",
-): Promise<{ processed: number; failed: number; notes: string[] }> {
+): Promise<{ processed: number; failed: number; malformed: number; notes: string[] }> {
   const inboxRel = sanitizeFolder(inboxFolder, "inbox/incoming");
   const targetRel = sanitizeFolder(defaultTargetFolder, "Inbox");
   const inboxDir = resolveContainedPath(vaultPath, inboxRel);
-  if (!fs.existsSync(inboxDir)) return { processed: 0, failed: 0, notes: [] };
+  if (!fs.existsSync(inboxDir)) return { processed: 0, failed: 0, malformed: 0, notes: [] };
 
   const entries = await fsp.readdir(inboxDir, { withFileTypes: true });
   const notes: string[] = [];
   let failed = 0;
+  let malformed = 0;
 
   const archiveTo = async (full: string, name: string, bucket: ".processed" | ".failed") => {
     const dir = path.join(inboxDir, bucket);
@@ -353,9 +369,16 @@ export async function scanIncomingInbox(
     try {
       const raw = await fsp.readFile(full, "utf-8");
       if (isJson) {
-        const parsed = JSON.parse(raw) as unknown;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw) as unknown;
+        } catch (parseErr) {
+          throw new MalformedInboxInputError(
+            `Invalid JSON in ${e.name}: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`,
+          );
+        }
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new Error("JSON inbox file must contain an object");
+          throw new MalformedInboxInputError("JSON inbox file must contain an object");
         }
         const res = await dispatchInboundObject(
           vaultPath,
@@ -377,11 +400,16 @@ export async function scanIncomingInbox(
       await archiveTo(full, e.name, ".processed");
     } catch (err) {
       failed++;
-      console.warn(`[connectors] Failed to ingest inbox file ${e.name}:`, err);
-      await archiveTo(full, e.name, ".failed").catch(() => { /* best-effort */ });
+      if (err instanceof MalformedInboxInputError) {
+        malformed++;
+        console.warn(`[connectors] Quarantining malformed inbox file ${e.name}:`, err);
+        await archiveTo(full, e.name, ".failed").catch(() => { /* best-effort */ });
+      } else {
+        console.warn(`[connectors] Failed to process inbox file ${e.name} (leaving pending for retry):`, err);
+      }
     }
   }
-  return { processed: notes.length, failed, notes };
+  return { processed: notes.length, failed, malformed, notes };
 }
 
 function readJsonBody(req: http.IncomingMessage): Promise<{ status: number; data?: unknown; error?: string }> {
@@ -500,13 +528,14 @@ export function createWebhookServer(config: WebhookServerConfig): Promise<Webhoo
           sendJson(res, 200, { ok: true, ...result });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          const status = err instanceof MalformedInboxInputError ? 400 : 500;
           config.onActivity?.({
             connector: "webhook",
             status: "error",
             summary: `Webhook ingest failed: ${msg}`,
             vaultPath: config.vaultPath,
           });
-          sendJson(res, 500, { ok: false, error: msg });
+          sendJson(res, status, { ok: false, error: msg });
         }
         return;
       }

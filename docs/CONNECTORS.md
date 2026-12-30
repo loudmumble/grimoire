@@ -1,6 +1,6 @@
 # Grimoire Connectors & Agentic Tools Guide
 
-All connectors are **opt-in** (disabled by default) and configured in **Settings → Connectors & Agents**. Every token, password, and private feed URL is stored encrypted in your OS keychain (`safeStorage`) — never in plaintext `config.json`.
+The **Universal Drop-Inbox** (`inbox/incoming/`) is **enabled by default** so dropped `.json`/`.txt` files ingest automatically out of the box; all other connectors are **opt-in** (disabled by default) and configured in **Settings → Connectors & Agents**. Every token, password, and private feed URL is stored encrypted in your OS keychain (`safeStorage`) — never in plaintext `config.json`.
 
 ---
 

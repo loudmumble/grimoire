@@ -40,7 +40,7 @@ import { extractNoteMeta } from "@/lib/noteMeta";
  */
 export class SingleFlightLock {
   private active = false;
-  private pending = false;
+  private pendingFn: (() => Promise<void>) | null = null;
 
   isRunning(): boolean {
     return this.active;
@@ -56,21 +56,25 @@ export class SingleFlightLock {
     }
   }
 
-  async runCoalesced(fn: () => Promise<void>): Promise<void> {
+  async runCoalesced(fn: () => Promise<void>): Promise<boolean> {
     if (this.active) {
-      this.pending = true;
-      return;
+      this.pendingFn = fn;
+      return false;
     }
     this.active = true;
+    let current: (() => Promise<void>) | null = fn;
     try {
-      do {
-        this.pending = false;
-        await fn();
-      } while (this.pending);
+      while (current) {
+        const toRun = current;
+        this.pendingFn = null;
+        await toRun();
+        current = this.pendingFn;
+      }
     } finally {
       this.active = false;
-      this.pending = false;
+      this.pendingFn = null;
     }
+    return true;
   }
 }
 
@@ -585,24 +589,29 @@ export function useConnectorRuntime(vaultLockAcquired: boolean): void {
     const runUniversalScan = () => {
       void incomingInboxLock.runCoalesced(async () => {
         try {
-          const res = await invoke<{ processed: number; failed: number; notes: string[] }>("connectors:scan-incoming-inbox", {
+          const res = await invoke<{ processed: number; failed: number; malformed?: number; notes: string[] }>("connectors:scan-incoming-inbox", {
             vault: vaultPath,
             inboxFolder: incomingInboxFolder,
             targetFolder: incomingInboxTargetFolder,
           });
+          const malformedCount = res.malformed ?? 0;
+          const processingErrors = Math.max(0, res.failed - malformedCount);
+          const failureParts: string[] = [];
+          if (malformedCount > 0) failureParts.push(`${malformedCount} malformed moved to .failed/`);
+          if (processingErrors > 0) failureParts.push(`${processingErrors} processing error${processingErrors === 1 ? "" : "s"} left pending`);
           if (res.processed > 0) {
             await backfillMeetingLinksForRecordingPaths(vaultPath, res.notes);
             recordConnectorActivity({
               connector: "webhook",
               status: res.failed > 0 ? "error" : "ok",
-              summary: `Auto-imported ${res.processed} automation inbox file${res.processed === 1 ? "" : "s"}${res.failed > 0 ? ` (${res.failed} failed)` : ""}`,
+              summary: `Auto-imported ${res.processed} automation inbox file${res.processed === 1 ? "" : "s"}${failureParts.length > 0 ? ` (${failureParts.join(", ")})` : ""}`,
               notePath: res.notes[0],
             });
           } else if (res.failed > 0) {
             recordConnectorActivity({
               connector: "webhook",
               status: "error",
-              summary: `Automation inbox: ${res.failed} malformed file${res.failed === 1 ? "" : "s"} moved to .failed/`,
+              summary: `Automation inbox: ${failureParts.join(", ") || `${res.failed} failed`}`,
             });
           }
         } catch (err) {

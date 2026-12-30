@@ -57,9 +57,13 @@ export async function getSecret(key: SecretKey): Promise<string> {
   }
 }
 
-export async function setSecret(key: SecretKey, value: string): Promise<void> {
+export async function setSecret(
+  key: SecretKey,
+  value: string,
+  opts?: { throwOnError?: boolean },
+): Promise<void> {
   if (!value) {
-    await deleteSecret(key);
+    await deleteSecret(key, opts);
     return;
   }
   if (isDesktopElectron()) {
@@ -68,29 +72,36 @@ export async function setSecret(key: SecretKey, value: string): Promise<void> {
       return;
     } catch (err) {
       console.warn(`[secrets] Failed to save "${key}" to safeStorage:`, err);
+      if (opts?.throwOnError) throw err;
       return;
     }
   }
   try {
     localStorage.setItem(FALLBACK_PREFIX + key, value);
-  } catch {
+  } catch (err) {
+    if (opts?.throwOnError) throw err;
     // ignore storage quota errors
   }
 }
 
-export async function deleteSecret(key: SecretKey): Promise<void> {
+export async function deleteSecret(
+  key: SecretKey,
+  opts?: { throwOnError?: boolean },
+): Promise<void> {
   if (isDesktopElectron()) {
     try {
       await invoke("secrets:delete", { key });
       return;
     } catch (err) {
       console.warn(`[secrets] Failed to delete "${key}" from safeStorage:`, err);
+      if (opts?.throwOnError) throw err;
       return;
     }
   }
   try {
     localStorage.removeItem(FALLBACK_PREFIX + key);
-  } catch {
+  } catch (err) {
+    if (opts?.throwOnError) throw err;
     // ignore
   }
 }

@@ -44,6 +44,49 @@ export interface OutboundWebhookSendResult {
   error?: string;
 }
 
+const MAX_RESPONSE_SNIPPET_BYTES = 4096;
+const MAX_RESPONSE_SNIPPET_CHARS = 200;
+
+async function readBoundedResponseSnippet(res: Response): Promise<string> {
+  if (!res.body || typeof res.body.getReader !== "function") {
+    try {
+      return (await res.text()).trim().slice(0, MAX_RESPONSE_SNIPPET_CHARS);
+    } catch {
+      return "";
+    }
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < MAX_RESPONSE_SNIPPET_BYTES) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = MAX_RESPONSE_SNIPPET_BYTES - total;
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    // ignore partial stream errors
+  } finally {
+    await reader.cancel().catch(() => { /* best-effort */ });
+  }
+  if (total === 0) return "";
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(combined).trim().slice(0, MAX_RESPONSE_SNIPPET_CHARS);
+}
+
 export async function sendOutboundWebhook(
   opts: OutboundWebhookSendOptions,
 ): Promise<OutboundWebhookSendResult> {
@@ -86,12 +129,7 @@ export async function sendOutboundWebhook(
     },
   );
 
-  let snippet = "";
-  try {
-    snippet = (await res.text()).trim().slice(0, 200);
-  } catch {
-    // ignore unreadable response body
-  }
+  const snippet = await readBoundedResponseSnippet(res);
 
   if (!res.ok) {
     return {

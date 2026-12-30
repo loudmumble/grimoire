@@ -2040,7 +2040,13 @@ function App() {
                 if (useStore.getState().vaultPath !== vaultPath) return;
                 useStore.getState().setNoteMetaFromContent(finalId, nextContent);
                 useStore.getState().flushPendingContent();
-                if (useStore.getState().noteContent.get(finalId) === nextContent) markSaved(finalId);
+                if (useStore.getState().noteContent.get(finalId) === nextContent) {
+                  markSaved(finalId);
+                  const savedNote = useStore.getState().notes.find((n) => n.id === finalId);
+                  if (savedNote && useStore.getState().vaultPath === vaultPath) {
+                    void triggerAutoTagWebhooks(vaultPath, savedNote, nextContent);
+                  }
+                }
               } catch (err) {
                 console.error(`Auto-save failed for ${curNote.path}:`, err);
               }

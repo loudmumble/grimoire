@@ -532,26 +532,34 @@ export default function ConnectorsSettings() {
     setBusy(true);
     setStatusMsg(null);
     try {
-      const ran = await incomingInboxLock.run(async () => {
-        const res = await invoke<{ processed: number; failed: number; notes: string[] }>("connectors:scan-incoming-inbox", {
-          vault: vaultPath,
-          inboxFolder: incomingInboxFolder,
-          targetFolder: incomingInboxTargetFolder,
-        });
-        const linked = res.notes.length > 0
-          ? await backfillMeetingLinksForRecordingPaths(vaultPath, res.notes)
-          : 0;
-        const msg = `Automation Drop-Inbox: imported ${res.processed} item${res.processed === 1 ? "" : "s"}${res.failed > 0 ? ` (${res.failed} malformed moved to .failed/)` : ""}${linked > 0 ? ` (linked to ${linked} meeting(s))` : ""}.`;
-        setStatusMsg(msg);
-        recordConnectorActivity({ connector: "webhook", status: res.failed > 0 ? "error" : "ok", summary: msg, notePath: res.notes[0] });
+      const started = await incomingInboxLock.runCoalesced(async () => {
+        try {
+          const res = await invoke<{ processed: number; failed: number; malformed?: number; notes: string[] }>("connectors:scan-incoming-inbox", {
+            vault: vaultPath,
+            inboxFolder: incomingInboxFolder,
+            targetFolder: incomingInboxTargetFolder,
+          });
+          const linked = res.notes.length > 0
+            ? await backfillMeetingLinksForRecordingPaths(vaultPath, res.notes)
+            : 0;
+          const malformedCount = res.malformed ?? 0;
+          const processingErrors = Math.max(0, res.failed - malformedCount);
+          const failureParts: string[] = [];
+          if (malformedCount > 0) failureParts.push(`${malformedCount} malformed moved to .failed/`);
+          if (processingErrors > 0) failureParts.push(`${processingErrors} processing error${processingErrors === 1 ? "" : "s"} left pending`);
+          const failureSuffix = failureParts.length > 0 ? ` (${failureParts.join(", ")})` : "";
+          const msg = `Automation Drop-Inbox: imported ${res.processed} item${res.processed === 1 ? "" : "s"}${failureSuffix}${linked > 0 ? ` (linked to ${linked} meeting(s))` : ""}.`;
+          setStatusMsg(msg);
+          recordConnectorActivity({ connector: "webhook", status: res.failed > 0 ? "error" : "ok", summary: msg, notePath: res.notes[0] });
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          setStatusMsg(`Drop-inbox scan failed: ${errMsg}`);
+          recordConnectorActivity({ connector: "webhook", status: "error", summary: `Drop-inbox scan failed: ${errMsg}` });
+        }
       });
-      if (ran === null) {
-        setStatusMsg("Automation drop-inbox scan is already running.");
+      if (!started) {
+        setStatusMsg("Automation drop-inbox scan is already running; queued a follow-up scan.");
       }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      setStatusMsg(`Drop-inbox scan failed: ${errMsg}`);
-      recordConnectorActivity({ connector: "webhook", status: "error", summary: `Drop-inbox scan failed: ${errMsg}` });
     } finally {
       setBusy(false);
     }
@@ -600,10 +608,12 @@ export default function ConnectorsSettings() {
 
     setBusy(true);
     setStatusMsg(null);
+    let urlSaved = false;
     try {
-      await setSecret(`outbound:${id}:url`, cleanUrl);
+      await setSecret(`outbound:${id}:url`, cleanUrl, { throwOnError: true });
+      urlSaved = true;
       if (cleanAuth) {
-        await setSecret(`outbound:${id}:auth`, cleanAuth);
+        await setSecret(`outbound:${id}:auth`, cleanAuth, { throwOnError: true });
       }
       addOutboundWebhook(target);
       setNewTargetName("");
@@ -618,6 +628,13 @@ export default function ConnectorsSettings() {
       } else {
         setStatusMsg(`Added "${cleanName}" (${formatLabel(newTargetFormat === "auto" ? detected : newTargetFormat)}). Available now in Note menu & Command Palette.`);
       }
+    } catch (err) {
+      if (urlSaved) {
+        await deleteSecret(`outbound:${id}:url`);
+      }
+      setStatusMsg(
+        `Could not save webhook credentials to your keychain (${err instanceof Error ? err.message : String(err)}). Target was not added.`,
+      );
     } finally {
       setBusy(false);
     }

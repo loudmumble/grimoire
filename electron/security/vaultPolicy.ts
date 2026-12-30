@@ -184,15 +184,17 @@ export function parseNoteProvenance(relPath: string, content: string, policy?: V
     }
   }
 
-  // 2. Scan inline #tags outside fenced code blocks
+  // 2. Scan inline #tags and external-append provenance markers outside fenced code blocks
   const strippedCode = body.replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]*`/g, " ");
   const INLINE_TAG_RE = /(?:^|[\s([{-])#([A-Za-z][A-Za-z0-9_/-]{0,63})/g;
   let m: RegExpExecArray | null;
   while ((m = INLINE_TAG_RE.exec(strippedCode)) !== null) {
     tags.add(m[1].toLowerCase());
   }
+  const externalMarkerMatch = /<!--\s*grimoire-external-source:([A-Za-z0-9_-]+)\s*-->/i.exec(strippedCode);
+  const hasExternalMarker = Boolean(externalMarkerMatch);
 
-  // 3. Determine trust tier from path + frontmatter source
+  // 3. Determine trust tier from path + frontmatter source + external-append markers
   const externalFolders = policy?.externalIngestFolders ?? DEFAULT_EXTERNAL_INGEST_FOLDERS;
   const inConsolidated =
     pathMatchesFolder(normPath, "consolidated") || normPath.toLowerCase().includes("/consolidated/");
@@ -202,9 +204,17 @@ export function parseNoteProvenance(relPath: string, content: string, policy?: V
   if (AI_GENERATED_SOURCES.has(source) || inConsolidated || tags.has("consolidated")) {
     trust = "ai-generated";
     if (!source) source = "ai-consolidated";
-  } else if ((source && source !== "local" && source !== "user") || inExternalFolder || EXTERNAL_SOURCES.has(source)) {
+  } else if (
+    hasExternalMarker ||
+    (source && source !== "local" && source !== "user") ||
+    inExternalFolder ||
+    EXTERNAL_SOURCES.has(source)
+  ) {
     trust = "external-ingested";
-    if (!source) {
+    if (hasExternalMarker && (!source || source === "local" || source === "user")) {
+      const markerSrc = externalMarkerMatch![1].toLowerCase();
+      source = markerSrc === "local" || markerSrc === "user" ? "external" : markerSrc;
+    } else if (!source) {
       const top = normPath.split("/")[0]?.toLowerCase() || "external";
       source = top;
     }

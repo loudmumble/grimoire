@@ -135,4 +135,35 @@ describe("Outbound Webhook Dispatcher", () => {
       }),
     ).rejects.toThrow(/private|loopback/i);
   });
+
+  it("bounds response snippet reading for oversized success and error bodies", async () => {
+    nextStatus = 200;
+    nextBody = "  " + "A".repeat(64 * 1024);
+    const okRes = await sendOutboundWebhook({
+      url: `http://127.0.0.1:${port}/big-ok`,
+      format: "generic",
+      mode: "full",
+      title: "Big OK",
+      notePath: "Big.md",
+      content: "# Big",
+      allowLocalHttp: true,
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.responseSnippet?.length).toBe(200);
+
+    nextStatus = 502;
+    nextBody = "  " + "E".repeat(64 * 1024);
+    const errRes = await sendOutboundWebhook({
+      url: `http://127.0.0.1:${port}/big-err`,
+      format: "generic",
+      mode: "full",
+      title: "Big Err",
+      notePath: "Big.md",
+      content: "# Big",
+      allowLocalHttp: true,
+    });
+    expect(errRes.ok).toBe(false);
+    expect(errRes.responseSnippet?.length).toBe(200);
+    expect(errRes.error).toContain("HTTP 502:");
+  });
 });
