@@ -1,6 +1,6 @@
 # Grimoire Connectors & Agentic Tools Guide
 
-All connectors are **opt-in** (disabled by default) and configured in **Settings → Connectors & Agents**. Every token, password, and private feed URL is stored encrypted in your OS keychain (`safeStorage`) — never in plaintext `config.json`.
+The **Universal Drop-Inbox** (`inbox/incoming/`) is **enabled by default** so dropped `.json`/`.txt` files ingest automatically out of the box; all other connectors are **opt-in** (disabled by default) and configured in **Settings → Connectors & Agents**. Every token, password, and private feed URL is stored encrypted in your OS keychain (`safeStorage`) — never in plaintext `config.json`.
 
 ---
 
@@ -14,9 +14,21 @@ All connectors are **opt-in** (disabled by default) and configured in **Settings
 
 > *Note:* Plaud does not offer a public consumer API; Route A uses Plaud's web session API. For an officially supported pipeline, use Route B or Route C.
 
-### Route B — Official Zapier / Make / n8n / `applaud` Webhook & JSON Inbox
-- **Local Loopback Webhook Server:** Toggle **Enable Local Webhook Server** (`127.0.0.1:27125`), click **Generate** for a Bearer token, and click **Copy Zapier JSON** to configure Zapier's official Plaud trigger (*Transcript & Summary Ready*) or `applaud`.
-- **Zero-Port JSON Inbox:** Drop `.json` payloads from Zapier/Drive/Syncthing into `inbox/plaud/` and click **Scan Now** (processed files are archived into `inbox/plaud/.processed/`).
+### Route B — Universal Zero-Tunnel Drop-Inbox & Webhook Server (Zapier / Make / n8n / `applaud` / Shortcuts)
+- **Universal Auto-Watched Drop-Inbox (Zero-Tunnel, enabled OOB):** Drop `.json` or `.txt` files from Zapier / Make / n8n (via Google Drive, OneDrive, Dropbox, or Syncthing) into `inbox/incoming/`. Grimoire automatically ingests new files on arrival and on app startup (catching up on anything dropped while your laptop was asleep), archiving processed files to `.processed/` and malformed JSON to `.failed/`.
+  - Supports standalone notes (`action: "note"`), Plaud transcripts, web clips (`url` + `content`), and Daily Note / task appends (`action: "daily"` or `action: "task"` with `tasks: [...]` or `title`).
+- **Local Loopback Webhook Server:** Toggle **Enable Local Webhook Server** (`127.0.0.1:27125`), generate a Bearer token, and POST to:
+  - `POST /api/v1/ingest/note` — create/update a Markdown note (or route `action: "daily" | "task"`)
+  - `POST /api/v1/ingest/daily` — append a task or entry to today's Daily Note (`daily/YYYY-MM-DD.md`), idempotent by `id`
+  - `POST /api/v1/ingest/plaud` — ingest a Plaud recording into `Plaud/`
+- **Dedicated Plaud JSON Inbox:** Drop `.json` payloads into `inbox/plaud/` (also auto-watched).
+- **Ready-to-Paste Recipes:** Open **Settings → Connectors & Agents** for 1-click copyable Zapier, Make/n8n, Cloud Drive Drop, and cURL/Shortcuts snippets.
+
+### Outbound Sharing & Webhooks (Slack, Discord, Microsoft Teams, Zapier, Make, n8n)
+1. Open **Settings → Connectors & Agents → Outbound Sharing & Webhooks**, enter a name (e.g., `#team-updates` or `Zapier → Todoist`), paste any HTTPS webhook URL, and click **Add & Test**.
+2. Grimoire auto-detects the payload format (**Slack** Block Kit, **Discord** rich embeds, **Microsoft Teams** MessageCard, or flat **Zapier / Make / n8n** JSON), stores the URL encrypted in your OS keychain, and redacts API keys/tokens before sending by default.
+3. Share any note or its open `- [ ]` action items in 1 click via right-click → **Send to Webhook**, the note menu (`⋮`), or Command Palette (`Ctrl+P` → `Send Note to ...` / `Send Open Tasks to ...`). Notes marked `#private` or `ai: false` prompt for confirmation before manual send and are never auto-sent.
+4. *(Optional)* Set an opt-in `#tag` auto-trigger on a destination (e.g. `publish`) to automatically dispatch on save (deduplicated per content hash).
 
 ### Route C — Local Audio Watch-Folder Auto-Pipeline (100% Local)
 1. Configure a local Whisper endpoint (e.g., `whisper.cpp` or `faster-whisper`) under **Settings → AI & Plugins → Transcribe**.

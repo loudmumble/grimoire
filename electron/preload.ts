@@ -73,12 +73,15 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   "secrets:get",
   "secrets:set",
   "secrets:delete",
-  // Connectors: webhook server & file-based inbox
+  // Connectors: webhook server, outbound sharing & file-based inbox
   "webhook:start",
   "webhook:stop",
   "webhook:status",
   "webhook:generate-token",
+  "webhook:send-outbound",
   "connectors:scan-plaud-inbox",
+  "connectors:scan-incoming-inbox",
+  "connectors:ensure-inbox-folders",
   // Plaud Direct Sync (Route A)
   "plaud:test-connection",
   "plaud:sync",

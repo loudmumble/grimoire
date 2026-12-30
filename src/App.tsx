@@ -40,6 +40,8 @@ import {
   appendToDailyNoteSerialized,
   createExclusiveNote,
 } from "@/lib/connectors/connectorRuntime";
+import { triggerAutoTagWebhooks } from "@/lib/connectors/outboundDispatch";
+import type { SettingsCategory } from "@/components/SettingsModal";
 
 // Wrapper that tracks self-writes to suppress file watcher false positives.
 // Paths we saved recently, so the watcher can skip just their echoes.
@@ -1898,6 +1900,30 @@ function App() {
     openNoteInNewWindowAction(noteId);
   }, []);
 
+  const [settingsInitialCategory, setSettingsInitialCategory] = useState<SettingsCategory>("general");
+
+  // Menus and Command Palette can jump straight to a Settings tab (e.g. "connectors")
+  // or emit a status toast without prop drilling.
+  useEffect(() => {
+    const onOpenSettings = (e: Event) => {
+      const cat = (e as CustomEvent<{ category?: SettingsCategory }>).detail?.category;
+      setSettingsInitialCategory(cat ?? "general");
+      useStore.getState().setSettingsOpen(true);
+    };
+    const onToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string; type?: "success" | "error" | "info"; duration?: number }>).detail;
+      if (detail?.message) {
+        addToastRef.current?.(detail.message, detail.type ?? "info", detail.duration ?? 4500);
+      }
+    };
+    window.addEventListener("grimoire:open-settings", onOpenSettings);
+    window.addEventListener("grimoire:toast", onToast);
+    return () => {
+      window.removeEventListener("grimoire:open-settings", onOpenSettings);
+      window.removeEventListener("grimoire:toast", onToast);
+    };
+  }, []);
+
   // Menus ask for a PDF export by note id (components/menus/noteMenus.tsx):
   // make that note active, then open the export dialog for it.
   useEffect(() => {
@@ -1991,6 +2017,8 @@ function App() {
         const latestContent = useStore.getState().noteContent.get(finalId);
         if (latestContent === contentToSave) {
           markSaved(finalId);
+          const savedNote = useStore.getState().notes.find((n) => n.id === finalId);
+          if (savedNote) void triggerAutoTagWebhooks(vaultPath, savedNote, contentToSave);
         } else if (finalId !== noteId && latestContent !== undefined) {
           // User kept typing while the auto-rename was in flight: migrate any
           // timer queued under the old noteId to the renamed noteId.
@@ -2012,7 +2040,13 @@ function App() {
                 if (useStore.getState().vaultPath !== vaultPath) return;
                 useStore.getState().setNoteMetaFromContent(finalId, nextContent);
                 useStore.getState().flushPendingContent();
-                if (useStore.getState().noteContent.get(finalId) === nextContent) markSaved(finalId);
+                if (useStore.getState().noteContent.get(finalId) === nextContent) {
+                  markSaved(finalId);
+                  const savedNote = useStore.getState().notes.find((n) => n.id === finalId);
+                  if (savedNote && useStore.getState().vaultPath === vaultPath) {
+                    void triggerAutoTagWebhooks(vaultPath, savedNote, nextContent);
+                  }
+                }
               } catch (err) {
                 console.error(`Auto-save failed for ${curNote.path}:`, err);
               }
@@ -2065,7 +2099,11 @@ function App() {
       if (useStore.getState().vaultPath !== vaultPath) return;
       useStore.getState().setNoteMetaFromContent(finalId, content);
       useStore.getState().flushPendingContent();
-      if (useStore.getState().noteContent.get(finalId) === content) markSaved(finalId);
+      if (useStore.getState().noteContent.get(finalId) === content) {
+        markSaved(finalId);
+        const savedNote = useStore.getState().notes.find((n) => n.id === finalId);
+        if (savedNote) void triggerAutoTagWebhooks(vaultPath, savedNote, content);
+      }
     }
   }, [effectiveNoteId, vaultPath, updateNote, markSaved]);
 
@@ -2611,7 +2649,7 @@ function App() {
           onNewWindow={!isMobile ? () => { void invoke("window:new").catch(console.error); } : undefined}
         />
       )}
-      {settingsOpen && <ErrorBoundary><React.Suspense fallback={null}><SettingsModal /></React.Suspense></ErrorBoundary>}
+      {settingsOpen && <ErrorBoundary><React.Suspense fallback={null}><SettingsModal initialCategory={settingsInitialCategory} /></React.Suspense></ErrorBoundary>}
       {conflictCleanupOpen && <React.Suspense fallback={null}><ConflictCleanup onClose={() => setConflictCleanupOpen(false)} /></React.Suspense>}
       <PrivacyGlassesStyles />
       <LinkPreview />

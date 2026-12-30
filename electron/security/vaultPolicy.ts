@@ -184,25 +184,38 @@ export function parseNoteProvenance(relPath: string, content: string, policy?: V
     }
   }
 
-  // 2. Scan inline #tags outside fenced code blocks
+  // 2. Scan inline #tags and external-append provenance markers outside fenced code blocks
   const strippedCode = body.replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]*`/g, " ");
   const INLINE_TAG_RE = /(?:^|[\s([{-])#([A-Za-z][A-Za-z0-9_/-]{0,63})/g;
   let m: RegExpExecArray | null;
   while ((m = INLINE_TAG_RE.exec(strippedCode)) !== null) {
     tags.add(m[1].toLowerCase());
   }
+  const externalMarkerMatch = /<!--\s*grimoire-external-source:([A-Za-z0-9_-]+)\s*-->/i.exec(strippedCode);
+  const hasExternalMarker = Boolean(externalMarkerMatch);
 
-  // 3. Determine trust tier from path + frontmatter source
+  // 3. Determine trust tier from path + frontmatter source + external-append markers
   const externalFolders = policy?.externalIngestFolders ?? DEFAULT_EXTERNAL_INGEST_FOLDERS;
   const inConsolidated =
     pathMatchesFolder(normPath, "consolidated") || normPath.toLowerCase().includes("/consolidated/");
   const inExternalFolder = externalFolders.some((f) => pathMatchesFolder(normPath, f));
 
   let trust: NoteTrustTier = "local-authored";
-  if (AI_GENERATED_SOURCES.has(source) || inConsolidated || tags.has("consolidated")) {
+  if (hasExternalMarker) {
+    trust = "external-ingested";
+    const markerSrc = externalMarkerMatch![1].toLowerCase();
+    const normalizedMarker = markerSrc === "local" || markerSrc === "user" ? "external" : markerSrc;
+    if (!source || source === "local" || source === "user" || AI_GENERATED_SOURCES.has(source)) {
+      source = normalizedMarker;
+    }
+  } else if (AI_GENERATED_SOURCES.has(source) || inConsolidated || tags.has("consolidated")) {
     trust = "ai-generated";
     if (!source) source = "ai-consolidated";
-  } else if ((source && source !== "local" && source !== "user") || inExternalFolder || EXTERNAL_SOURCES.has(source)) {
+  } else if (
+    (source && source !== "local" && source !== "user") ||
+    inExternalFolder ||
+    EXTERNAL_SOURCES.has(source)
+  ) {
     trust = "external-ingested";
     if (!source) {
       const top = normPath.split("/")[0]?.toLowerCase() || "external";

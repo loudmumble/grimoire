@@ -10,6 +10,7 @@ import { registerAIHandlers } from "./ipc/ai";
 import { registerSystemHandlers, cleanupWatcher } from "./ipc/system";
 import { registerVaultLockHandlers, getPrimaryHolderWebContentsId } from "./ipc/vaultLock";
 import { registerWebhookHandlers, cleanupWebhookServer } from "./ipc/webhookServer";
+import { registerOutboundWebhookHandlers } from "./ipc/outboundWebhook";
 import { registerPlaudHandlers } from "./ipc/plaud";
 import { registerCalendarHandlers } from "./ipc/calendarSync";
 import { registerMailHandlers } from "./ipc/mailSync";
@@ -384,6 +385,7 @@ app.whenReady().then(() => {
   registerSystemHandlers(getMainWindow);
   registerVaultLockHandlers();
   registerWebhookHandlers();
+  registerOutboundWebhookHandlers();
   registerPlaudHandlers();
   registerCalendarHandlers();
   registerMailHandlers();

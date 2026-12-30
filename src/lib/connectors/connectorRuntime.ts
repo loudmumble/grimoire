@@ -40,7 +40,7 @@ import { extractNoteMeta } from "@/lib/noteMeta";
  */
 export class SingleFlightLock {
   private active = false;
-  private pending = false;
+  private pendingFn: (() => Promise<void>) | null = null;
 
   isRunning(): boolean {
     return this.active;
@@ -56,26 +56,31 @@ export class SingleFlightLock {
     }
   }
 
-  async runCoalesced(fn: () => Promise<void>): Promise<void> {
+  async runCoalesced(fn: () => Promise<void>): Promise<boolean> {
     if (this.active) {
-      this.pending = true;
-      return;
+      this.pendingFn = fn;
+      return false;
     }
     this.active = true;
+    let current: (() => Promise<void>) | null = fn;
     try {
-      do {
-        this.pending = false;
-        await fn();
-      } while (this.pending);
+      while (current) {
+        const toRun = current;
+        this.pendingFn = null;
+        await toRun();
+        current = this.pendingFn;
+      }
     } finally {
       this.active = false;
-      this.pending = false;
+      this.pendingFn = null;
     }
+    return true;
   }
 }
 
 export const plaudSyncLock = new SingleFlightLock();
 export const plaudInboxLock = new SingleFlightLock();
+export const incomingInboxLock = new SingleFlightLock();
 export const audioInboxLock = new SingleFlightLock();
 
 /**
@@ -355,6 +360,9 @@ export function useConnectorRuntime(vaultLockAcquired: boolean): void {
   const plaudFolder = useStore((s) => s.plaudFolder);
   const plaudSinceDays = useStore((s) => s.plaudSinceDays);
   const plaudInboxFolder = useStore((s) => s.plaudInboxFolder);
+  const incomingInboxEnabled = useStore((s) => s.incomingInboxEnabled);
+  const incomingInboxFolder = useStore((s) => s.incomingInboxFolder);
+  const incomingInboxTargetFolder = useStore((s) => s.incomingInboxTargetFolder);
   const audioInboxEnabled = useStore((s) => s.audioInboxEnabled);
   const audioInboxFolder = useStore((s) => s.audioInboxFolder);
   const audioInboxTargetFolder = useStore((s) => s.audioInboxTargetFolder);
@@ -574,14 +582,65 @@ export function useConnectorRuntime(vaultLockAcquired: boolean): void {
   }, [ready, vaultPath, plaudEnabled, plaudSyncIntervalMins, plaudFolder, plaudSinceDays]);
 
   // 5. Watch-folder auto-ingest on `vault:file-changed` (debounced 2s, coalesced pending-scan drain)
+  //    plus a one-time catch-up scan on vault ready so files synced while offline/asleep ingest OOB.
   useEffect(() => {
     if (!ready || !vaultPath) return;
+
+    const runUniversalScan = () => {
+      void incomingInboxLock.runCoalesced(async () => {
+        try {
+          const res = await invoke<{ processed: number; failed: number; malformed?: number; notes: string[] }>("connectors:scan-incoming-inbox", {
+            vault: vaultPath,
+            inboxFolder: incomingInboxFolder,
+            targetFolder: incomingInboxTargetFolder,
+          });
+          const malformedCount = res.malformed ?? 0;
+          const processingErrors = Math.max(0, res.failed - malformedCount);
+          const failureParts: string[] = [];
+          if (malformedCount > 0) failureParts.push(`${malformedCount} malformed moved to .failed/`);
+          if (processingErrors > 0) failureParts.push(`${processingErrors} processing error${processingErrors === 1 ? "" : "s"} left pending`);
+          if (res.processed > 0) {
+            await backfillMeetingLinksForRecordingPaths(vaultPath, res.notes);
+            recordConnectorActivity({
+              connector: "webhook",
+              status: res.failed > 0 ? "error" : "ok",
+              summary: `Auto-imported ${res.processed} automation inbox file${res.processed === 1 ? "" : "s"}${failureParts.length > 0 ? ` (${failureParts.join(", ")})` : ""}`,
+              notePath: res.notes[0],
+            });
+          } else if (res.failed > 0) {
+            recordConnectorActivity({
+              connector: "webhook",
+              status: "error",
+              summary: `Automation inbox: ${failureParts.join(", ") || `${res.failed} failed`}`,
+            });
+          }
+        } catch (err) {
+          recordConnectorActivity({
+            connector: "webhook",
+            status: "error",
+            summary: `Automation inbox auto-scan failed: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      });
+    };
+
+    let startupTimer: ReturnType<typeof setTimeout> | null = null;
+    if (incomingInboxEnabled) {
+      startupTimer = setTimeout(runUniversalScan, 2500);
+    }
+
     const on = getElectronOn();
-    if (!on) return;
+    if (!on) {
+      return () => {
+        if (startupTimer) clearTimeout(startupTimer);
+      };
+    }
 
     const jsonPrefix = sanitizeVaultFolder(plaudInboxFolder, "inbox/plaud").toLowerCase() + "/";
+    const incomingPrefix = sanitizeVaultFolder(incomingInboxFolder, "inbox/incoming").toLowerCase() + "/";
     const audioPrefix = sanitizeVaultFolder(audioInboxFolder, "inbox/audio").toLowerCase() + "/";
     let jsonTimer: ReturnType<typeof setTimeout> | null = null;
+    let incomingTimer: ReturnType<typeof setTimeout> | null = null;
     let audioTimer: ReturnType<typeof setTimeout> | null = null;
 
     const unsub = on("vault:file-changed", (batch) => {
@@ -591,15 +650,30 @@ export function useConnectorRuntime(vaultLockAcquired: boolean): void {
       if (paths.length === 0) return;
 
       let triggerJson = false;
+      let triggerIncoming = false;
       let triggerAudio = false;
       for (const rawPath of paths) {
         const norm = rawPath.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
-        if (norm.startsWith(jsonPrefix) && norm.endsWith(".json") && !norm.includes("/.processed/")) {
+        const isArchived = norm.includes("/.processed/") || norm.includes("/.failed/");
+        if (!isArchived && norm.startsWith(jsonPrefix) && norm.endsWith(".json")) {
           triggerJson = true;
+        }
+        if (
+          incomingInboxEnabled &&
+          !isArchived &&
+          norm.startsWith(incomingPrefix) &&
+          (norm.endsWith(".json") || norm.endsWith(".txt"))
+        ) {
+          triggerIncoming = true;
         }
         if (audioInboxEnabled && norm.startsWith(audioPrefix) && isAudioPath(norm)) {
           triggerAudio = true;
         }
+      }
+
+      if (triggerIncoming) {
+        if (incomingTimer) clearTimeout(incomingTimer);
+        incomingTimer = setTimeout(runUniversalScan, 2000);
       }
 
       if (triggerJson) {
@@ -676,6 +750,8 @@ export function useConnectorRuntime(vaultLockAcquired: boolean): void {
 
     return () => {
       unsub();
+      if (startupTimer) clearTimeout(startupTimer);
+      if (incomingTimer) clearTimeout(incomingTimer);
       if (jsonTimer) clearTimeout(jsonTimer);
       if (audioTimer) clearTimeout(audioTimer);
     };
@@ -683,6 +759,9 @@ export function useConnectorRuntime(vaultLockAcquired: boolean): void {
     ready,
     vaultPath,
     plaudInboxFolder,
+    incomingInboxEnabled,
+    incomingInboxFolder,
+    incomingInboxTargetFolder,
     webhookFolder,
     audioInboxEnabled,
     audioInboxFolder,

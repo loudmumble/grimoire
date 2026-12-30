@@ -80,6 +80,35 @@ describe("Connector Runtime, Security & Full-Stack Coexistence Evals", () => {
     expect(r3).toBe("third");
   });
 
+  it("SingleFlightLock.runCoalesced runs one trailing follow-up using the latest request settings", async () => {
+    const lock = new SingleFlightLock();
+    const seen: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+
+    const p1 = lock.runCoalesced(async () => {
+      seen.push("vaultA:inbox1");
+      await firstGate;
+    });
+
+    // Arrive while active with stale settings, then newer settings
+    const p2 = lock.runCoalesced(async () => {
+      seen.push("vaultA:inbox2");
+    });
+    const p3 = lock.runCoalesced(async () => {
+      seen.push("vaultB:inbox3");
+    });
+
+    expect(await p2).toBe(false);
+    expect(await p3).toBe(false);
+
+    releaseFirst();
+    expect(await p1).toBe(true);
+    expect(seen).toEqual(["vaultA:inbox1", "vaultB:inbox3"]);
+  });
+
   it("assertDistinctConnectorPorts catches port collisions only when both servers are enabled", () => {
     expect(() => assertDistinctConnectorPorts(true, 27125, true, 27125)).toThrow(/Port conflict/);
     expect(() => assertDistinctConnectorPorts(true, 27125, true, 27126)).not.toThrow();

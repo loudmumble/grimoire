@@ -9,6 +9,7 @@ import { assertAllowedPath, assertAllowedVault } from "./pathRegistry";
 import { extractNoteMeta, type NoteMeta } from "./noteMeta";
 import { findBacklinkIndex, findUnlinkedMentionIndex, snippetAround } from "./linkScan";
 import { captureSnapshot } from "./history";
+import { enqueueFileWrite } from "./fileWriteLock";
 
 // Rust NAPI bridge — used as fast, indexed search when available
 interface RustBridgeInterface {
@@ -398,17 +399,19 @@ export function registerVaultHandlers() {
 
   ipcMain.handle("write_file", async (_event, args: { vault: string; path: string; content: string }) => {
     const full = resolve(args.vault, args.path);
-    if (args.path.toLowerCase().endsWith(".md") && fs.existsSync(full)) {
-      try {
-        const existing = await fsp.readFile(full, "utf-8");
-        if (existing !== args.content) {
-          await captureSnapshot(args.vault, args.path, existing);
+    await enqueueFileWrite(full, async () => {
+      if (args.path.toLowerCase().endsWith(".md") && fs.existsSync(full)) {
+        try {
+          const existing = await fsp.readFile(full, "utf-8");
+          if (existing !== args.content) {
+            await captureSnapshot(args.vault, args.path, existing);
+          }
+        } catch {
+          // best-effort local snapshot; never block saving
         }
-      } catch {
-        // best-effort local snapshot; never block saving
       }
-    }
-    await atomicWrite(full, args.content);
+      await atomicWrite(full, args.content);
+    });
   });
 
   ipcMain.handle("create_file_exclusive", async (_event, args: { vault: string; path: string; content: string }) => {

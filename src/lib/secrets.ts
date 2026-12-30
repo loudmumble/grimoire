@@ -36,6 +36,8 @@ export type SecretKey =
   | "cloud:gdrive:clientSecret"
   | "cloud:gdrive:refreshToken"
   | "cloud:onedrive:refreshToken"
+  | `outbound:${string}:url`
+  | `outbound:${string}:auth`
   | `plugin:${string}:${string}`;
 
 export async function getSecret(key: SecretKey): Promise<string> {
@@ -55,40 +57,54 @@ export async function getSecret(key: SecretKey): Promise<string> {
   }
 }
 
-export async function setSecret(key: SecretKey, value: string): Promise<void> {
+export async function setSecret(
+  key: SecretKey,
+  value: string,
+  opts?: { throwOnError?: boolean },
+): Promise<void> {
   if (!value) {
-    await deleteSecret(key);
+    await deleteSecret(key, opts);
     return;
   }
   if (isDesktopElectron()) {
     try {
-      await invoke("secrets:set", { key, value });
+      const ok = await invoke<boolean | undefined>("secrets:set", { key, value });
+      if (ok === false && opts?.throwOnError) {
+        throw new Error(`Failed to save "${key}" to safeStorage`);
+      }
       return;
     } catch (err) {
       console.warn(`[secrets] Failed to save "${key}" to safeStorage:`, err);
+      if (opts?.throwOnError) throw err;
       return;
     }
   }
   try {
     localStorage.setItem(FALLBACK_PREFIX + key, value);
-  } catch {
+  } catch (err) {
+    if (opts?.throwOnError) throw err;
     // ignore storage quota errors
   }
 }
 
-export async function deleteSecret(key: SecretKey): Promise<void> {
+export async function deleteSecret(
+  key: SecretKey,
+  opts?: { throwOnError?: boolean },
+): Promise<void> {
   if (isDesktopElectron()) {
     try {
       await invoke("secrets:delete", { key });
       return;
     } catch (err) {
       console.warn(`[secrets] Failed to delete "${key}" from safeStorage:`, err);
+      if (opts?.throwOnError) throw err;
       return;
     }
   }
   try {
     localStorage.removeItem(FALLBACK_PREFIX + key);
-  } catch {
+  } catch (err) {
+    if (opts?.throwOnError) throw err;
     // ignore
   }
 }

@@ -16,10 +16,13 @@ import {
   FilePlus, FileDown, Search, Replace, ClipboardCopy, Link2, FolderOpen, History,
   GitFork, ArrowLeft, List, Navigation, MonitorPlay, FolderSearch, Pencil, Trash2,
   X, Pin, PinOff, BookOpen, Code2, PenLine, Waypoints, Table2, GitBranch,
+  Send, CheckSquare, Plug,
 } from "lucide-react";
 import type { MenuItemDef } from "@/components/ContextMenu";
-import type { Note, EditorMode } from "@/store";
+import { useStore, type Note, type EditorMode } from "@/store";
 import { isCustomViewerFile } from "@/lib/fileTypes";
+import { formatLabel } from "@/lib/connectors/automationPayloads";
+import { sendNoteToOutboundTarget } from "@/lib/connectors/outboundDispatch";
 import * as A from "@/lib/noteActions";
 import { SEP } from "./menuModel";
 
@@ -97,6 +100,55 @@ function viewModeItems(note: Note, mode: EditorMode | undefined, md: boolean): M
   ];
 }
 
+function shareWebhookSubmenu(note: Note, md: boolean, mobile: boolean): MenuItemDef {
+  const targets = (useStore.getState?.()?.outboundWebhooks ?? []).filter((t) => t.enabled);
+  const openConnectors = () => {
+    window.dispatchEvent(new CustomEvent("grimoire:open-settings", { detail: { category: "connectors" } }));
+  };
+
+  const submenu: MenuItemDef[] = targets.length > 0
+    ? [
+        ...targets.map((t) => ({
+          id: `file.share-webhook.target.${t.id}`,
+          label: `${t.name} (${t.mode === "tasks" ? "Tasks" : formatLabel(t.format)})`,
+          icon: t.mode === "tasks" ? <CheckSquare size={I} /> : <Send size={I} />,
+          onClick: () => { void sendNoteToOutboundTarget(note, t); },
+        })),
+        SEP,
+        ...targets
+          .filter((t) => t.mode !== "tasks")
+          .map((t) => ({
+            id: `file.share-webhook.tasks.${t.id}`,
+            label: `Send Open Tasks → ${t.name}`,
+            icon: <CheckSquare size={I} />,
+            onClick: () => { void sendNoteToOutboundTarget(note, t, { modeOverride: "tasks" }); },
+          })),
+        SEP,
+        {
+          id: "file.share-webhook.configure",
+          label: "Configure Webhooks & Zapier...",
+          icon: <Plug size={I} />,
+          onClick: openConnectors,
+        },
+      ]
+    : [
+        {
+          id: "file.share-webhook.setup",
+          label: "Connect Slack / Discord / Zapier...",
+          icon: <Plug size={I} />,
+          onClick: openConnectors,
+        },
+      ];
+
+  return {
+    id: "file.share-webhook",
+    label: "Send to Webhook",
+    icon: <Send size={I} />,
+    hidden: !md || mobile,
+    submenu,
+  };
+}
+
 /** The file menu for a note. See the module comment for the surfaces. */
 export function buildNoteFileMenu(o: NoteMenuOptions): MenuItemDef[] {
   const { note, mobile, starred, surface } = o;
@@ -120,6 +172,7 @@ export function buildNoteFileMenu(o: NoteMenuOptions): MenuItemDef[] {
     tooltip: viewer || !md ? "Only Markdown notes can be exported to PDF" : undefined,
     onClick: () => A.exportNoteToPdf(note.id),
   };
+  const shareWebhook = shareWebhookSubmenu(note, md && !viewer, mobile);
   const rename: MenuItemDef = {
     id: "file.rename",
     label: "Rename...",
@@ -163,6 +216,7 @@ export function buildNoteFileMenu(o: NoteMenuOptions): MenuItemDef[] {
       merge,
       SEP,
       exportPdf,
+      shareWebhook,
       SEP,
       copyPathSubmenu(note, mobile),
       SEP,
@@ -199,6 +253,7 @@ export function buildNoteFileMenu(o: NoteMenuOptions): MenuItemDef[] {
     { id: "file.add-property", label: "Add file property", icon: <FilePlus size={I} />, hidden: !md || locked, onClick: () => { void A.addNotePropertyWithPrompt(note); } },
     SEP,
     exportPdf,
+    shareWebhook,
     SEP,
     { id: "file.find", label: "Find...", icon: <Search size={I} />, shortcut: "Ctrl+F", hidden: viewer || o.vimActive, onClick: () => A.openFindBar(note.id, false) },
     { id: "file.replace", label: "Replace...", icon: <Replace size={I} />, shortcut: "Ctrl+H", hidden: viewer || !md || o.vimActive, onClick: () => A.openFindBar(note.id, true) },
