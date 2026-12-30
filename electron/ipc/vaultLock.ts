@@ -7,21 +7,25 @@ import * as os from "os";
 
 // Per-vault advisory lock. A vault may be opened in separate Grimoire instances
 // at the same time as long as they are DIFFERENT vaults — but the SAME vault
-// must never be writable by two processes at once (interleaved autosaves /
-// SQLite contention can corrupt notes). We guard that with a lock file at
-// "<vault>/.grimoire/.lock" created atomically via write-temp + link (or O_EXCL).
+// must never be writable by two processes on the same machine at once
+// (interleaved autosaves / SQLite contention can corrupt notes).
 //
-// Crash / power-loss safety: the lock records the owning PID + host. If a lock
-// is found whose PID is no longer alive (same host), it is treated as stale and
-// reclaimed on the next open — so an unclean shutdown never permanently blocks a
-// notebook. (A lock from a different host can't be liveness-checked remotely, so
-// it is treated as held, erring toward protecting the data.)
+// Lock files are stored machine-locally under `~/.grimoire/locks/<hash>.lock`
+// (keyed by SHA-256 of the canonical vault path) rather than inside
+// `<vault>/.grimoire/.lock`, so cloud/Syncthing/Git-synced vaults never carry
+// another device's lock file onto a different machine.
+//
+// Crash / power-loss safety: the lock records the owning PID + host + start
+// timestamp. If a lock is found whose PID is no longer alive on this host — or
+// whose timestamp predates the OS boot (protecting against PID reuse after a
+// reboot) — it is treated as stale and reclaimed atomically on the next open.
 
 export interface LockInfo {
   pid: number;
   host: string;
   startedAt: number;
   nonce?: string;
+  vault?: string;
 }
 
 export interface AcquireResult {
@@ -30,13 +34,43 @@ export interface AcquireResult {
   reclaimed?: boolean;
 }
 
-// Lock files this process currently owns (canonical path -> true).
+// Lock files this process currently owns (canonical lock file path -> true).
 const held = new Set<string>();
+let lockDirOverride: string | null = null;
 
-function lockPathFor(vault: string): string {
-  let base = path.resolve(vault);
-  try { base = fs.realpathSync(base); } catch { /* not created yet */ }
-  return path.join(base, ".grimoire", ".lock");
+/** Override the lock directory in tests so unit tests never touch ~/.grimoire/locks. */
+export function setLockDirForTests(dir: string | null): void {
+  lockDirOverride = dir;
+}
+
+function getLockDir(): string {
+  return lockDirOverride ?? path.join(os.homedir(), ".grimoire", "locks");
+}
+
+function canonicalVaultPath(vault: string): string {
+  const resolved = path.resolve(vault);
+  const trailing: string[] = [];
+  let current = resolved;
+  while (true) {
+    try {
+      const real = fs.realpathSync(current);
+      return trailing.length > 0 ? path.join(real, ...trailing.reverse()) : real;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      trailing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+export function lockPathFor(vault: string): string {
+  const canonical = canonicalVaultPath(vault);
+  const normalized = process.platform === "win32" || process.platform === "darwin"
+    ? canonical.toLowerCase()
+    : canonical;
+  const hash = crypto.createHash("sha256").update(normalized).digest("hex");
+  return path.join(getLockDir(), `${hash}.lock`);
 }
 
 function pidAlive(pid: number): boolean {
@@ -52,6 +86,20 @@ function pidAlive(pid: number): boolean {
 
 const EMPTY_LOCK_GRACE_MS = 5_000;
 const RECLAIM_MUTEX_STALE_MS = 10_000;
+const BOOT_TIME_SKEW_MS = 5_000;
+
+function isPredatingBoot(startedAt: number): boolean {
+  if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return false;
+  const uptimeSec = os.uptime();
+  if (!Number.isFinite(uptimeSec) || uptimeSec <= 0) return false;
+  const bootTimeMs = Date.now() - uptimeSec * 1000;
+  return startedAt < bootTimeMs - BOOT_TIME_SKEW_MS;
+}
+
+function isStaleSameHostLock(info: LockInfo): boolean {
+  if (info.host !== os.hostname()) return false;
+  return !pidAlive(info.pid) || isPredatingBoot(info.startedAt);
+}
 
 type ReadLockResult =
   | { status: "ok"; info: LockInfo }
@@ -97,28 +145,36 @@ function readLock(lp: string): LockInfo | null {
 
 // Atomically publish a fully-populated lock file so concurrent readers never
 // observe an empty/half-written file and mistake a live lock for corruption.
-function tryCreate(lp: string): boolean {
+function tryCreate(lp: string, canonicalVault: string): boolean {
   const info: LockInfo = {
     pid: process.pid,
     host: os.hostname(),
     startedAt: Date.now(),
     nonce: crypto.randomUUID(),
+    vault: canonicalVault,
   };
   const payload = JSON.stringify(info);
-  const tmp = path.join(path.dirname(lp), `.lock-tmp-${process.pid}-${info.nonce}`);
+  const tmp = `${lp}.tmp-${process.pid}-${info.nonce}`;
 
   try {
-    fs.writeFileSync(tmp, payload, { flag: "wx" });
+    fs.writeFileSync(tmp, payload, { flag: "wx", mode: 0o600 });
     try {
       fs.linkSync(tmp, lp);
       return true;
     } catch (e) {
       const code = (e as NodeJS.ErrnoException)?.code;
       if (code === "EEXIST") return false;
-      // Fallback for filesystems that do not support hard links (e.g. FAT/exFAT)
-      if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV" || code === "EACCES") {
+      // Fallback for filesystems that do not support hard links (e.g. FAT/exFAT/FUSE)
+      if (
+        code === "EPERM" ||
+        code === "ENOTSUP" ||
+        code === "EOPNOTSUPP" ||
+        code === "ENOSYS" ||
+        code === "EXDEV" ||
+        code === "EACCES"
+      ) {
         try {
-          const fd = fs.openSync(lp, "wx");
+          const fd = fs.openSync(lp, "wx", 0o600);
           try {
             fs.writeSync(fd, payload);
           } finally {
@@ -141,10 +197,10 @@ function tryCreate(lp: string): boolean {
 }
 
 function tryAcquireReclaimMutex(lp: string): string | null {
-  const mutexPath = path.join(path.dirname(lp), ".lock-reclaim");
+  const mutexPath = `${lp}.reclaim`;
   const attempt = (): boolean => {
     try {
-      const fd = fs.openSync(mutexPath, "wx");
+      const fd = fs.openSync(mutexPath, "wx", 0o600);
       try {
         fs.writeSync(fd, JSON.stringify({ pid: process.pid, host: os.hostname(), startedAt: Date.now() }));
       } finally {
@@ -168,7 +224,7 @@ function tryAcquireReclaimMutex(lp: string): string | null {
   return null;
 }
 
-function safeReclaimStale(lp: string, staleSnapshot: LockInfo | null): boolean {
+function safeReclaimStale(lp: string, canonicalVault: string, staleSnapshot: LockInfo | null): boolean {
   // Serialize owner check + rename + replacement across concurrent reclaimers.
   const mutexPath = tryAcquireReclaimMutex(lp);
   if (!mutexPath) return false;
@@ -176,39 +232,39 @@ function safeReclaimStale(lp: string, staleSnapshot: LockInfo | null): boolean {
   try {
     const current = readLockDetailed(lp);
     if (current.status === "error") return false;
-    if (current.status === "missing") return tryCreate(lp);
+    if (current.status === "missing") return tryCreate(lp, canonicalVault);
     if (current.status === "empty") {
       // An empty lock may be in the middle of openSync("wx") + writeSync publication.
       if (Date.now() - current.mtimeMs < EMPTY_LOCK_GRACE_MS) return false;
     } else if (current.status === "ok") {
       if (current.info.pid === process.pid) return true;
-      const sameHost = current.info.host === os.hostname();
-      if (!sameHost || pidAlive(current.info.pid)) return false;
+      if (!isStaleSameHostLock(current.info)) return false;
       if (staleSnapshot && (current.info.pid !== staleSnapshot.pid || current.info.nonce !== staleSnapshot.nonce)) {
         return false;
       }
     }
 
-    const staleTmp = path.join(path.dirname(lp), `.lock-stale-${process.pid}-${crypto.randomUUID()}`);
+    const staleTmp = `${lp}.stale-${process.pid}-${crypto.randomUUID()}`;
     try {
       fs.renameSync(lp, staleTmp);
       try { fs.unlinkSync(staleTmp); } catch { /* ignore */ }
     } catch {
       return false;
     }
-    return tryCreate(lp);
+    return tryCreate(lp, canonicalVault);
   } finally {
     try { fs.unlinkSync(mutexPath); } catch { /* ignore */ }
   }
 }
 
 export function acquireVaultLock(vault: string): AcquireResult {
+  const canonical = canonicalVaultPath(vault);
   const lp = lockPathFor(vault);
   if (held.has(lp)) return { ok: true }; // already ours (e.g. re-open same vault)
 
-  fs.mkdirSync(path.dirname(lp), { recursive: true });
+  fs.mkdirSync(path.dirname(lp), { recursive: true, mode: 0o700 });
 
-  if (tryCreate(lp)) {
+  if (tryCreate(lp, canonical)) {
     held.add(lp);
     return { ok: true };
   }
@@ -220,7 +276,7 @@ export function acquireVaultLock(vault: string): AcquireResult {
     return { ok: false };
   }
   if (inspected.status === "missing") {
-    if (tryCreate(lp)) {
+    if (tryCreate(lp, canonical)) {
       held.add(lp);
       return { ok: true };
     }
@@ -232,9 +288,8 @@ export function acquireVaultLock(vault: string): AcquireResult {
       held.add(lp);
       return { ok: true };
     }
-    const sameHost = info.host === os.hostname();
-    if (sameHost && !pidAlive(info.pid)) {
-      if (safeReclaimStale(lp, info)) {
+    if (isStaleSameHostLock(info)) {
+      if (safeReclaimStale(lp, canonical, info)) {
         held.add(lp);
         return { ok: true, reclaimed: true };
       }
@@ -249,7 +304,7 @@ export function acquireVaultLock(vault: string): AcquireResult {
   }
 
   // Corrupt or abandoned empty lock — reclaim atomically under mutex.
-  if (safeReclaimStale(lp, null)) {
+  if (safeReclaimStale(lp, canonical, null)) {
     held.add(lp);
     return { ok: true, reclaimed: true };
   }
