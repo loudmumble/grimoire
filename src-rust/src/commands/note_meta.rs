@@ -264,6 +264,102 @@ fn wikilinks(line: &str, links: &mut UniqueList) {
     }
 }
 
+fn has_uri_scheme(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    for &b in &bytes[1..] {
+        if b == b':' {
+            return true;
+        }
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+            return false;
+        }
+    }
+    false
+}
+
+fn markdown_links(line: &str, links: &mut UniqueList) {
+    let bytes = line.as_bytes();
+    let mut from = 0;
+    while from < bytes.len() {
+        let Some(found) = line[from..].find("](") else { break };
+        let close_idx = from + found;
+        from = close_idx + 2;
+
+        // Find the matching '[' for this ']'
+        let mut open_idx = None;
+        let mut bracket_depth = 0usize;
+        let mut i = close_idx;
+        while i > 0 {
+            i -= 1;
+            match bytes[i] {
+                b']' => bracket_depth += 1,
+                b'[' => {
+                    if bracket_depth == 0 {
+                        open_idx = Some(i);
+                        break;
+                    }
+                    bracket_depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        let Some(open_idx) = open_idx else { continue };
+        if open_idx > 0 && matches!(bytes[open_idx - 1], b'!' | b'[') {
+            continue;
+        }
+
+        let mut pos = close_idx + 2;
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            continue;
+        }
+
+        let raw_target = if bytes[pos] == b'<' {
+            let Some(gt_rel) = line[pos + 1..].find('>') else { continue };
+            let gt_idx = pos + 1 + gt_rel;
+            if !line[gt_idx + 1..].contains(')') {
+                continue;
+            }
+            js_trim(&line[pos + 1..gt_idx])
+        } else {
+            let mut end = pos;
+            let mut paren_depth = 0usize;
+            let mut closed = false;
+            while end < bytes.len() {
+                match bytes[end] {
+                    b'(' => paren_depth += 1,
+                    b')' => {
+                        if paren_depth == 0 {
+                            closed = true;
+                            break;
+                        }
+                        paren_depth -= 1;
+                    }
+                    b' ' | b'\t' => break,
+                    _ => {}
+                }
+                end += 1;
+            }
+            if !closed && !line[end..].contains(')') {
+                continue;
+            }
+            js_trim(&line[pos..end])
+        };
+
+        let cut = raw_target.find(['#', '?']).unwrap_or(raw_target.len());
+        let target = js_trim(&raw_target[..cut]);
+        if target.is_empty() || target.starts_with("//") || has_uri_scheme(target) {
+            continue;
+        }
+        links.add(target);
+    }
+}
+
 /// The first `max` UTF-16 units, the way JavaScript counts. A character that
 /// straddles the limit is left out, where JavaScript would keep half of it.
 fn utf16_prefix(s: &str, max: usize) -> &str {
@@ -330,6 +426,9 @@ pub fn extract_note_meta(content: &str) -> NoteMeta {
                 tasks.push(NoteTask { line: first_line + i, text: text.to_string(), done });
             }
             wikilinks(line, &mut links);
+            if line.contains("](") {
+                markdown_links(line, &mut links);
+            }
         }
     }
 

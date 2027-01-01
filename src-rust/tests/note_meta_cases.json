@@ -535,5 +535,23 @@
    "status": null,
    "snippet": ""
   }
+ },
+ {
+  "content": "See [Spec](docs/Spec.md#arch \"title\"), [Space](<My Note.md>), [Rel](../Other%20Note.md?v=1), [Paren](note_(1).md), [Nested [x]](sub/leaf.md), ![Img](pic.png), [Web](https://example.com), [Mail](mailto:a@b.c), [Anchor](#top), [Proto](//cdn/a.md), [Broken](unclosed.md",
+  "meta": {
+   "tags": [],
+   "wordCount": 15,
+   "tasks": [],
+   "links": [
+    "docs/Spec.md",
+    "My Note.md",
+    "../Other%20Note.md",
+    "note_(1).md",
+    "sub/leaf.md"
+   ],
+   "frontmatter": {},
+   "status": null,
+   "snippet": "See [Spec](docs/Spec.md#arch \"title\"), [Space](<My Note.md>), [Rel](../Other%20Note.md?v=1), [Paren](note_(1).md), [Nested [x]](sub/leaf.md), ![Img](pic.png), [Web](https://example.com), [Mail](mailto"
+  }
  }
 ]

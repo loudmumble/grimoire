@@ -64,11 +64,22 @@ describe("extractNoteMeta", () => {
     expect(e.tasks.length).toBe(0);
     expect(e.status).toBe(null);
   });
+  it("extracts local Markdown links while ignoring external URLs, anchors, and images", () => {
+    const md = [
+      "See [Spec](docs/Spec.md#section \"Title\"), [Spaced](<My Note.md>), and [Rel](../Other%20Note.md).",
+      "Skip ![Pic](img.png), [Web](https://example.com), [Anchor](#top), and [[Wiki]].",
+      "```",
+      "[InCode](skip.md)",
+      "```",
+    ].join("\n");
+    expect(extractNoteMeta(md).links).toEqual(["docs/Spec.md", "My Note.md", "../Other%20Note.md", "Wiki"]);
+    expect(extractNoteMetaElectron(md).links).toEqual(["docs/Spec.md", "My Note.md", "../Other%20Note.md", "Wiki"]);
+  });
 });
 
 // The Electron main process keeps its own copy (it can't import from src/).
 describe("electron/ipc/noteMeta.ts stays identical to src/lib/noteMeta.ts", () => {
-  for (const sample of [SAMPLE, SAMPLE.replace(/\n/g, "\r\n"), "", "no frontmatter #tag [[Link]]"]) {
+  for (const sample of [SAMPLE, SAMPLE.replace(/\n/g, "\r\n"), "", "no frontmatter #tag [[Link]] [Doc](a/b.md)"]) {
     it(`same output for a ${sample.length}-char sample`, () => {
       expect(JSON.stringify(extractNoteMetaElectron(sample))).toBe(JSON.stringify(extractNoteMeta(sample)));
     });
