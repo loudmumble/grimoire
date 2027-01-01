@@ -21,7 +21,7 @@ export interface NoteMeta {
   tags: string[];
   wordCount: number;
   tasks: NoteTask[];
-  /** Wikilink targets (without #heading/^block/|alias), in order, de-duplicated. */
+  /** Wikilink and local Markdown link targets (without #heading/^block/|alias), in order, de-duplicated. */
   links: string[];
   /** Flat frontmatter scalars (lists joined with ", "). */
   frontmatter: Record<string, string>;
@@ -86,6 +86,96 @@ function countWords(line: string): number {
   return count;
 }
 
+function hasUriScheme(s: string): boolean {
+  if (s.length < 2) return false;
+  const c0 = s.charCodeAt(0);
+  if (!((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122))) return false;
+  for (let i = 1; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 58) return true; // ':'
+    const ok =
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      (c >= 48 && c <= 57) ||
+      c === 43 || // '+'
+      c === 45 || // '-'
+      c === 46;   // '.'
+    if (!ok) return false;
+  }
+  return false;
+}
+
+function extractMarkdownLinks(line: string, addLink: (target: string) => void): void {
+  let from = 0;
+  while (from < line.length) {
+    const closeIdx = line.indexOf("](", from);
+    if (closeIdx === -1) break;
+    from = closeIdx + 2;
+
+    // Find the matching '[' for this ']'
+    let openIdx = -1;
+    let bracketDepth = 0;
+    for (let i = closeIdx - 1; i >= 0; i--) {
+      const ch = line.charCodeAt(i);
+      if (ch === 93) bracketDepth++; // ']'
+      else if (ch === 91) { // '['
+        if (bracketDepth === 0) {
+          openIdx = i;
+          break;
+        }
+        bracketDepth--;
+      }
+    }
+    if (openIdx === -1) continue;
+    // Skip images ![alt](...) and wikilink brackets [[...]](...)
+    if (openIdx > 0 && (line.charCodeAt(openIdx - 1) === 33 || line.charCodeAt(openIdx - 1) === 91)) continue;
+
+    let pos = closeIdx + 2;
+    while (pos < line.length && (line.charCodeAt(pos) === 32 || line.charCodeAt(pos) === 9)) pos++;
+    if (pos >= line.length) continue;
+
+    let rawTarget = "";
+    if (line.charCodeAt(pos) === 60) { // '<'
+      const gtIdx = line.indexOf(">", pos + 1);
+      if (gtIdx === -1) continue;
+      if (line.indexOf(")", gtIdx + 1) === -1) continue;
+      rawTarget = line.slice(pos + 1, gtIdx).trim();
+    } else {
+      let end = pos;
+      let parenDepth = 0;
+      let closed = false;
+      while (end < line.length) {
+        const ch = line.charCodeAt(end);
+        if (ch === 40) { // '('
+          parenDepth++;
+        } else if (ch === 41) { // ')'
+          if (parenDepth === 0) {
+            closed = true;
+            break;
+          }
+          parenDepth--;
+        } else if (ch === 32 || ch === 9) {
+          break;
+        }
+        end++;
+      }
+      if (!closed && line.indexOf(")", end) === -1) continue;
+      rawTarget = line.slice(pos, end).trim();
+    }
+
+    // Strip #heading and ?query
+    let cut = rawTarget.length;
+    const hashIdx = rawTarget.indexOf("#");
+    if (hashIdx !== -1 && hashIdx < cut) cut = hashIdx;
+    const queryIdx = rawTarget.indexOf("?");
+    if (queryIdx !== -1 && queryIdx < cut) cut = queryIdx;
+    const target = rawTarget.slice(0, cut).trim();
+
+    if (!target || target.startsWith("//") || hasUriScheme(target)) continue;
+    addLink(target);
+  }
+}
+
 export function extractNoteMeta(content: string): NoteMeta {
   const tags: string[] = [];
   const seenTags = new Set<string>();
@@ -115,6 +205,12 @@ export function extractNoteMeta(content: string): NoteMeta {
   const tasks: NoteTask[] = [];
   const links: string[] = [];
   const seenLinks = new Set<string>();
+  const addLink = (target: string) => {
+    if (target && !seenLinks.has(target)) {
+      seenLinks.add(target);
+      links.push(target);
+    }
+  };
   let wordCount = 0;
   let inCode = false;
 
@@ -145,12 +241,11 @@ export function extractNoteMeta(content: string): NoteMeta {
           LINK_RE.lastIndex = 0;
           let m: RegExpExecArray | null;
           while ((m = LINK_RE.exec(line)) !== null) {
-            const target = m[1].trim();
-            if (target && !seenLinks.has(target)) {
-              seenLinks.add(target);
-              links.push(target);
-            }
+            addLink(m[1].trim());
           }
+        }
+        if (line.includes("](")) {
+          extractMarkdownLinks(line, addLink);
         }
       }
     }
