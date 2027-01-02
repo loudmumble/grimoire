@@ -246,3 +246,9 @@ See `src/plugins/` for built-in examples. External plugins access the API via `w
 ## License
 
 AGPL-3.0-or-later
+
+---
+
+### Commercial Licensing, Audits & Advisory
+Maintained by **loudmumble LLC** ([loudmumble.com](https://loudmumble.com)).  
+Available for agentic AI & MCP security audits, sovereign local-first AI isolation pilots, custom security tooling, and commercial licensing inquiries: **dev@loudmumble.com**.
